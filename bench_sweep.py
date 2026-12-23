@@ -52,8 +52,11 @@ def build_prompt(base, prompt_tokens, idx, chars_per_token=4.0):
     filler = [f"Session marker {idx}. "]
     i = idx
     approx_chars = int(prompt_tokens * chars_per_token)
-    while sum(len(x) for x in filler) < approx_chars:
+    # Running total, not sum() per step: that is quadratic, and minutes at 900K tokens.
+    chars = len(filler[0])
+    while chars < approx_chars:
         filler.append(clauses[(i * 7 + idx) % n])
+        chars += len(filler[-1])
         i += 1
     return ("".join(filler))[:approx_chars] + "\n\n" + base
 

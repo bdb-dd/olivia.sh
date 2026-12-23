@@ -146,6 +146,8 @@ Unified CLI for managing vLLM on an HPC cluster. Uses SSH ControlMaster for sing
 | `ornith_1m` | `ornith-ai/Ornith-1.5-397B-FP8` | 8 (2 nodes × 4) | The 2-node 397B with the same 1M window. ⚠️ **Not yet verified on the 397B** (the override is shape-agnostic; the 4.42M-token pool fits ~4 × 1M) |
 | `ornith_1n_lowlat` | `ornith-ai/Ornith-1.5-397B-FP8` | 4 (1 node) | Single-user latency shape of `ornith_1n`: MTP + `CPU_OFFLOAD_GB=22`. 75.6 tok/s single, but a 315K-token pool and 229 @64 |
 | `ornith_gh200` | `deepreinforce-ai/Ornith-1.0-35B-FP8` | **1** | **35B on a single GH200 card** (TP=1). FP8 W8A8 (~35 GB, ~3B active), hybrid linear+full attn (auto backend), multimodal, 256K ctx — max single-user throughput. MTP off (no head in FP8). Still points at the (purge-hollowed) 1.0 `ornith` container — not moved to 1.5, `qwen3_xml`/`qwen3` parsers |
+| `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset is not swept yet |
+| `mistral5_flash` (alias `mistral5`) | `mistralai/NemoChonk-Flash-422B-A24B-Preview` | 4 (1 node) | **Mistral 5 Flash** (NemoChonk preview), 422B/24B-active, one node at TP=4. MXFP4 experts (~241 GiB), otherwise as Nano. `mistral5_flash_1m` serves the full window but **may not fit** on 96 GB cards. **Not yet run** |
 | `devstral` | `mistralai/Devstral-2-123B-Instruct-2512` | 4 | TP=4 |
 | `llama` | `meta-llama/Llama-3.3-70B-Instruct` | 4 | TP=4 |
 | `qwen` | `Qwen/Qwen2.5-72B-Instruct` | 4 | TP=4 |
@@ -198,6 +200,10 @@ and `server start` prints it before submitting.
 | `ornith-1.5-122b-1m` | `ornith_122b_1m` | needle-verified with MTP 2026-11-12 (job 2851670) |
 | `ornith-1.0-35b-256k` | `ornith_gh200` | benchmarked 2026-07-16 — its 1.0 container is purge-hollowed |
 | `ornith-1.5-35b-256k` | *(new 2026-11-12)* | benchmarked 2026-11-12 (jobs 2853361, 2853381, 2853393) |
+| `mistral-5-nano-95b-128k` | *(new 2026-12-23)* | not yet run |
+| `mistral-5-nano-95b-1m` | *(new 2026-12-23)* | benchmarked 2026-12-23 (job 3409188), needle-verified at 1.03M |
+| `mistral-5-flash-422b-128k` | *(new 2026-12-23)* | not yet run |
+| `mistral-5-flash-422b-1m` | *(new 2026-12-23)* | not yet run — may not fit on 96 GB cards |
 | `devstral-2-123b-32k` | `devstral` | no current benchmark |
 | `llama-3.3-70b-32k` | `llama` | no current benchmark |
 | `qwen-2.5-72b-32k` | `qwen` | no current benchmark |
@@ -406,6 +412,7 @@ The build script includes predefined configurations for common models. Run witho
 | `kimi` | Kimi K2.6 (1T / 32B active) MoE + MLA, multimodal | v0.19.1 | >=4.57.1,<5.0.0 |
 | `laguna` | Laguna M.1 (Poolside, 225B / 23B active) MoE coding model — FP8, single-node TP=4, native vLLM Laguna support | v0.21.0 | >=5.7.0 |
 | `ornith` | Ornith 1.0 MoE (Deep Reinforce, Qwen3.5 hybrid-attn + multimodal) coding models — FP8 W8A8. One `qwen3_5_moe` container serves both `ornith` (397B flagship, 2-node TP=4+PP=2) and `ornith_gh200` (35B, 1× GH200, TP=1). New arch → build from main, NGC 26.05 | main | >=5.8.1 |
+| `mistral5` | Mistral 5 NemoChonk previews. One container serves Nano 95B and Flash 422B. Prebuilt arm64 vLLM nightly pinned to `c389fd6`, Phase 3 skipped; move to a source build once a release has PR#75326 + PR#75718 | prebuilt | (prebuilt) |
 | `devstral` | Devstral/Mistral models | main | >=4.45.0 |
 | `llama` | Llama 3.x models | main | >=4.45.0 |
 | `qwen` | Qwen 2.5 models | main | >=4.45.0 |
@@ -1293,6 +1300,74 @@ KIMI_REASONING_PARSER="" CONTAINER=vllm-kimi-4-sandbox MODEL=moonshotai/Kimi-K2.
 |--------------|------------|----------------------|-------|
 | Native int4 | ~640 GB | ~50–120 GB free (@0.90 util) | Recommended; MLA keeps KV cache compact |
 | BF16 | ~2 TB | Won't fit | — |
+
+### Mistral 5 (presets `mistral5_nano` / `mistral5_flash`, each with `_1m`) — MXFP4, prebuilt vLLM nightly
+
+Mistral 5 shipped on **2026-12-17** as two previews. The HuggingFace repos use the
+codename: `mistralai/NemoChonk-Nano-95B-A7B-Preview` and
+`mistralai/NemoChonk-Flash-422B-A24B-Preview`. Verified from `params.json` and the
+safetensors index:
+
+| | Nano | Flash |
+|---|---|---|
+| Params (total / active) | 95.2B / 6.7B | 422.1B / 24.1B |
+| Weights | ~59 GiB (MXFP4 experts + MXFP8) | ~241 GiB (MXFP4 experts + BF16) |
+| Attention | 32 linear (GDP) + 8 sparse-MQA layers | 40 linear + 12 sparse-MQA layers |
+| Shape here | **1× GH200**, TP=1 | **1 node × 4**, TP=4 (~60 GiB per card) |
+| Context | 1,048,576 native, no YaRN | same |
+| Presets | `mistral-5-nano-95b-{128k,1m}` | `mistral-5-flash-422b-{128k,1m}` |
+
+> ✅ **Nano at 1M SERVES + BENCHED 2026-12-23** (job 3409188, one GH200): 198 tok/s
+> single, 1,600 @32, 134 tok/s at 900K, 4,993,414-token pool (4.76× @1M), passcode
+> recovered from a 1,028,602-token prompt. See README `## Performance`.
+> ⚠️ **Not run yet:** `mistral-5-nano-95b-128k` and both Flash presets. Upstream verified
+> Flash only on 4× H200 (141 GB per card); **on 96 GB cards it is unproven.**
+
+- **MXFP4 is not NVFP4.** Hopper runs it through Humming kernels; no Blackwell needed.
+- **Container: prebuilt, pinned nightly** (`vllm/vllm-openai:nightly-c389fd6…`, arm64).
+  Support merged on 2026-12-18 (PR#75326) and is in no release yet (the recipe says
+  0.37.0). `c389fd6` also has PR#75718, the MTP fix of 2026-12-22, so do not pin anything
+  older. Mistral's own fork lacks that fix. Docker Hub may prune old nightlies: pass
+  `PREBUILT_IMAGE=docker://vllm/vllm-openai:nightly-<sha>` to the build script if so.
+- **`--max-num-seqs` is the knob that decides whether it starts.** Each linear layer
+  keeps recurrent state per sequence, so vLLM's default of 1024 costs ~30 GiB on Nano.
+  Nano at 1M on another 96 GB card **failed** at the default (upstream report); with 32
+  it gives a 4.99M-token pool here. We
+  set 128 (Nano) / 64 (Flash), and 32 / 16 at 1M. Override: `MISTRAL5_MAX_NUM_SEQS`.
+- **`--gpu-memory-utilization` is deliberately not passed**: this vLLM measures memory
+  after warmup, and a fraction only shrinks the pool. `GPU_MEM_UTIL=…` still works.
+- **DeepGEMM must stay on** (the sparse-attention indexer needs it) and the **Rust
+  frontend off** (it has no `mistral` renderer). The server script sets both.
+- KV cache is fp8 (`fp8_ds_mla`), chosen by vLLM and supported on Hopper for this model.
+- **Clients:** use `temperature=1.0`, `top_p=1.0`, `min_p=0.005`, and set
+  `reasoning_effort` (`low`/`high`/`max`) explicitly; thinking cannot be turned off.
+  `chat_template_kwargs` is rejected with HTTP 400.
+- **Licence:** Mistral 5 Ecosystem Open-Weight License. Offering the model to third
+  parties as a service, or use by an organisation with over $1B annual revenue, needs a
+  separate agreement. Internal, temporary evaluation is exempt.
+- **Weights are work-tier**, so `/cluster/work` purging applies: prefetch before serving.
+
+```bash
+./olivia.sh prefetch mistral5_nano        # ~59 GiB  (mistral5_flash: ~241 GiB)
+./olivia.sh build mistral5                # pulls the image (27 min); serves both sizes
+
+# Start with Nano: one GPU, and the shape with the most upstream evidence.
+./olivia.sh server deploy
+QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano_1m   # validated
+QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano      # 128 streams
+QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_flash
+
+# Prove the 1M window (the defaults of this probe do not work on Mistral 5):
+python3 needle_probe.py --url http://localhost:8003 \
+  --model mistralai/NemoChonk-Nano-95B-A7B-Preview --targets 128000,900000 \
+  --chat-template-kwargs '' --reasoning-effort low --max-tokens 2048
+
+# If Flash reports "No available memory for the cache blocks", in this order:
+MISTRAL5_MAX_NUM_SEQS=8 ./olivia.sh server start mistral5_flash_1m
+CPU_OFFLOAD_GB=8 CPU_OFFLOAD_PARAMS=experts ./olivia.sh server start mistral5_flash_1m  # untested here
+ENABLE_SPECULATIVE=0 ./olivia.sh server start mistral5_flash_1m   # frees the MTP layer
+# If graph capture crashes: CUDAGRAPH_MODE=NONE
+```
 
 ### Laguna M.1 (preset `laguna`) — FP8, single-node 4×GH200
 

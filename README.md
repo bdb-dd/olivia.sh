@@ -246,6 +246,8 @@ export ANTHROPIC_BASE_URL=http://localhost:8002 ANTHROPIC_AUTH_TOKEN=x && claude
 | `ornith_122b` | `ornith-ai/Ornith-1.5-122B-FP8` | 4 (1 node) | `vllm-glm53flash-1` (shared) | **New in 1.5.** 122B-A10B, FP8 W8A8 (133 GB, persistent tier), TP=4. ✅ **192 tok/s single-stream, 3,300 @64 with MTP (default on)**, 4.5M-token pool, 17× @256K |
 | `ornith_gh200` | `deepreinforce-ai/Ornith-1.0-35B-FP8` | 1 | `vllm-ornith-1` (shared) | **35B on a single GH200 card** (TP=1), ~3B active, hybrid linear+full attn, multimodal, 256K ctx — max single-user throughput. MTP off (no head in FP8). Shares the `ornith` container, `qwen3_xml`/`qwen3` parsers |
 | `gemma4` | Gemma 4 (31B, multimodal) | 1–2 | `vllm-gemma4-1` | vLLM v0.19.0, AWQ |
+| `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | `vllm-mistral5-1` | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset is not swept yet |
+| `mistral5_flash` (alias `mistral5`) | `mistralai/NemoChonk-Flash-422B-A24B-Preview` | 4 (1 node) | `vllm-mistral5-1` (shared) | **Mistral 5 Flash** (NemoChonk preview), 422B/24B-active, one node at TP=4. MXFP4 experts (~241 GiB), otherwise as Nano. `mistral5_flash_1m` serves the full window but **may not fit** on 96 GB cards. **Not yet run** |
 | `devstral` | `mistralai/Devstral-2-123B-Instruct-2512` | 4 | `vllm-devstral-1` | TP=4 |
 | `llama` | `meta-llama/Llama-3.3-70B-Instruct` | 4 | — | TP=4 |
 | `qwen` | `Qwen/Qwen2.5-72B-Instruct` | 4 | — | TP=4 |
@@ -299,6 +301,10 @@ and `server start` prints it before submitting.
 | `ornith-1.5-122b-1m` | `ornith_122b_1m` | needle-verified with MTP 2026-11-12 (job 2851670) |
 | `ornith-1.0-35b-256k` | `ornith_gh200` | benchmarked 2026-07-16 — its 1.0 container is purge-hollowed |
 | `ornith-1.5-35b-256k` | *(new 2026-11-12)* | benchmarked 2026-11-12 (jobs 2853361, 2853381, 2853393) |
+| `mistral-5-nano-95b-128k` | *(new 2026-12-23)* | not yet run |
+| `mistral-5-nano-95b-1m` | *(new 2026-12-23)* | benchmarked 2026-12-23 (job 3409188), needle-verified at 1.03M |
+| `mistral-5-flash-422b-128k` | *(new 2026-12-23)* | not yet run |
+| `mistral-5-flash-422b-1m` | *(new 2026-12-23)* | not yet run — may not fit on 96 GB cards |
 | `devstral-2-123b-32k` | `devstral` | no current benchmark |
 | `llama-3.3-70b-32k` | `llama` | no current benchmark |
 | `qwen-2.5-72b-32k` | `qwen` | no current benchmark |
@@ -321,6 +327,7 @@ actually spend.
 | `qwen38` | 27B dense FP8 | 1 | 3,162 tok/s | **3,162** |
 | `borealis` | 27B Gemma-3 BF16 | 1 | 2,666 tok/s | **2,666** |
 | `lagunas21` | Laguna S 2.1 FP8 | 4 | 7,751 tok/s | **1,938** |
+| `mistral5_nano_1m` | Mistral 5 Nano 95B-A7B MXFP4, MTP (≤32 streams) | 1 | 1,600 tok/s | **1,600** |
 | `ornith_122b` | Ornith 1.5 122B-A10B FP8, MTP | 4 | 3,300 tok/s | **825** |
 | `dsv41` | **748B** + Engram offload | 4 | 2,465 tok/s | **616** |
 | `laguna` | Laguna M.1 FP8 | 4 | 2,056 tok/s | **514** |
@@ -342,6 +349,51 @@ and among the large models **`dsv41` is the standout** — 616 tok/s/GPU against
 a comparable parameter count, i.e. ~18× better use of the same allocation. `dsv41` is also the
 only large preset serving a **1M context** (see its section for the three operating points).
 Presets not listed have never served: `glm53`, `glm52_awq`, `dsv4flash` (blocked), `glm47`.
+
+### Mistral 5 Nano `mistral-5-nano-95b-1m` — 95B-A7B on ONE GH200, full 1M window · 2026-12-23 (job 3409188)
+
+**Serves first time, and the 1M window is real.** One GH200 (TP=1), prebuilt vLLM nightly
+`c389fd6`, MXFP4 experts on Humming kernels, fp8 KV, MTP ×3 on, `max_num_seqs` 32. Weights
+load in **36 s** (59.73 GiB with the draft head); PIECEWISE + FULL graphs capture clean;
+ready ~5 min after submission. **KV pool 4,993,414 tokens = 4.76× concurrency at 1,048,576.**
+
+`needle_probe.py` (passcode at ~2% depth, asked for at the end; `reasoning_effort=low`):
+
+| prompt tokens | passcode recovered | time |
+|---|---|---|
+| 33,978 | ✅ | 2.5 s |
+| 199,765 | ✅ | 12.4 s |
+| 599,413 | ✅ | 54.9 s |
+| **1,028,602** | ✅ | 171.1 s (~6.0K tok/s, cold prefill) |
+
+`sweep_context_matrix.sh`, `max_tokens=200`, reasoning on, **0 failures in every cell**:
+
+| context (actual tokens) | 1 | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|---|
+| 1,071 — per-stream tok/s | **197.8** | 155.5 | 138.8 | 109.4 | 77.7 | 53.0 |
+| 1,071 — aggregate tok/s | 197.6 | 302.8 | 534.6 | 839.3 | 1,178 | **1,600** |
+| 8,227 — per-stream | 190.5 | | 129.6 | | 76.9 | 47.6 |
+| 8,227 — aggregate | 190.2 | | 504.4 | | 1,168 | 1,447 |
+| 32,767 — per-stream | 188.1 | | 130.9 | | 87.8 | |
+| 32,767 — aggregate | 187.7 | | 506.6 | | 1,290 | |
+| 130,927 — per-stream | 185.1 | | 107.2 | | | |
+| 261,811 — per-stream | 152.9 | | 96.8 | | | |
+| 523,575 — per-stream | 134.4 | 108.8 | | | | |
+| **898,746** — per-stream | **134.0** | | | | | |
+
+- **Decode barely notices context:** −6% at 128K, −23% at 256K, −32% at 900K. Against
+  `ornith-1.5-122b-1m` on **four** GPUs: level at 1K (198 vs 196), ahead at 128K (185 vs
+  140), and 134 vs 48.5 at ~900K.
+- For batch on one card, `ornith-1.5-35b-256k` is still faster (249.5 single, 1,890 @16).
+- MTP mean acceptance length **2.05** (per position 0.59 / 0.31 / 0.14), no preemptions.
+- ⚠️ TTFTs (0.16 s @1K → 0.79 s @900K) are **prefix-cache warm**, like the other matrices
+  here. The needle times above are the cold-prefill figures.
+- ⚠️ Single-stream cells are **one 200-token request each**, and MTP speed depends on the
+  text, so treat differences of a few percent (e.g. 512K vs 900K) as noise.
+- **1,600 is not the model's ceiling.** This preset caps at 32 sequences to fit 1M on the
+  card. `mistral-5-nano-95b-128k` allows 128 and has not been swept yet.
+- Smoke tests passed: arithmetic with reasoning split out, and `tool_choice="auto"`.
+- Cost: 0.45 GPU-h to build the container, 0.24 GPU-h for this run.
 
 ### Ornith 1.5 `ornith_122b` — 122B-A10B FP8, 1 node × 4 GH200, TP=4 · 2026-11-08 (job 2754478)
 

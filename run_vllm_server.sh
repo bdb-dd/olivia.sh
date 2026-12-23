@@ -75,6 +75,7 @@ PROXY_BATCH_DELAY_MS="${PROXY_BATCH_DELAY_MS:-150}"  # Max delay before flush (m
 TP_SIZE="${TP_SIZE:-4}"                    # Tensor parallel size (per-node for multi-node)
 PP_SIZE="${PP_SIZE:-1}"                    # Pipeline parallel size (1=single-node, 2=across nodes)
 NUM_NODES="${NUM_NODES:-1}"                # Number of nodes to use (1 or 2)
+if [[ -n "${GPU_MEM_UTIL:-}" ]]; then GPU_MEM_UTIL_EXPLICIT=1; else GPU_MEM_UTIL_EXPLICIT=0; fi
 GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.90}"       # GPU memory utilization
 CPU_OFFLOAD_GB="${CPU_OFFLOAD_GB:-}"       # Per-GPU weight offload to CPU/Grace LPDDR5X (GiB); empty=none
 KV_OFFLOAD_GB="${KV_OFFLOAD_GB:-}"         # Native CPU KV-cache tier (GiB, total across TP ranks); empty=none. Auto-drops expandable_segments
@@ -196,6 +197,13 @@ DSV4_REASONING_PARSER="${DSV4_REASONING_PARSER:-deepseek_v4}"
 # config declares num_nextn_predict_layers=1, so unlike Ornith this is not a
 # config-only claim. Tune 1-3 and watch the accept rate.
 DSV4_MTP_SPECULATIVE_TOKENS="${DSV4_MTP_SPECULATIVE_TOKENS:-2}"
+# --- Mistral 5 "NemoChonk" (Nano 95B-A7B / Flash 422B-A24B) -----------------
+MISTRAL5_TOOL_PARSER="${MISTRAL5_TOOL_PARSER:-mistral}"
+MISTRAL5_REASONING_PARSER="${MISTRAL5_REASONING_PARSER:-mistral}"
+# Draft depth of the built-in MTP head. Both checkpoints are trained for 3.
+MISTRAL5_MTP_SPECULATIVE_TOKENS="${MISTRAL5_MTP_SPECULATIVE_TOKENS:-3}"
+# Decode-concurrency cap. Empty = pick by model size in the IS_MISTRAL5 block.
+MISTRAL5_MAX_NUM_SEQS="${MISTRAL5_MAX_NUM_SEQS:-}"
 # ENABLE_AUTO_TOOL_CHOICE default is model-dependent and gets resolved after
 # GLM detection below: 1 for GLM MoE models (tool parser is always set),
 # 0 elsewhere. Users can still override explicitly.
@@ -623,6 +631,20 @@ if [[ "${IS_DSV41}" == "0" ]] && { [[ "${MODEL}" == *"DeepSeek-V4"* ]] || [[ "${
     IS_DSV4=1
 fi
 
+# Detect Mistral 5. The HuggingFace repos carry the codename, not the product
+# name: mistralai/NemoChonk-{Nano-95B-A7B,Flash-422B-A24B}-Preview. VERIFIED from
+# params.json and the safetensors index (2026-12-23):
+#   - arch Mistral5ForConditionalGeneration, multimodal (Pixtral encoder), 1M ctx.
+#   - HYBRID attention: 32 (Nano) / 40 (Flash) Gated-DeltaProduct linear layers
+#     plus 8 / 12 sparse-MQA layers, so vLLM must auto-select the backend.
+#   - MXFP4 routed experts (512, top-10). MXFP4 is NOT NVFP4: Hopper runs it
+#     through Humming kernels, and upstream verified both sizes on H200 (sm_90).
+#   - MTP head shipped (mtp_layers.*).
+IS_MISTRAL5=0
+if [[ "${MODEL,,}" == *"nemochonk"* || "${MODEL,,}" == *"mistral-5"* ]]; then
+    IS_MISTRAL5=1
+fi
+
 # Kimi K2.6's fused MLA op (vllm.min_latency_fused_qkv_a_proj) has no fake/meta
 # dispatch, so vLLM's torch.compile/CUDAGraph path fails during profile_run on
 # this multi-node PP setup ("Multiple dispatch failed ... NotImplemented", from
@@ -697,7 +719,7 @@ fi
 # any OpenAI tool-using client (Claude Code via anthropic_proxy.py, etc.).
 # ``${VAR+x}`` distinguishes "user explicitly set (even to 0)" from "unset".
 if [[ -z "${ENABLE_AUTO_TOOL_CHOICE+x}" ]]; then
-    if [[ "${IS_GLM_MOE}" == "1" || "${IS_KIMI}" == "1" || "${IS_LAGUNA}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_DSV4}" == "1" || "${IS_DSV41}" == "1" ]]; then
+    if [[ "${IS_GLM_MOE}" == "1" || "${IS_KIMI}" == "1" || "${IS_LAGUNA}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_DSV4}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" ]]; then
         ENABLE_AUTO_TOOL_CHOICE=1
     else
         ENABLE_AUTO_TOOL_CHOICE=0
@@ -716,6 +738,10 @@ if [[ -z "${MAX_MODEL_LEN+x}" ]]; then
         # 128-token sliding window per layer. 131072 is still the default because
         # weights, not cache, are what is tight on 96 GB cards — but raising this
         # costs far less than on any other preset we run.
+        MAX_MODEL_LEN=131072
+    elif [[ "${IS_MISTRAL5}" == "1" ]]; then
+        # Native window is 1,048,576 (no YaRN). 128K by default, like the other
+        # 1M-native models; the -1m presets raise it.
         MAX_MODEL_LEN=131072
     elif [[ "${IS_DSV4}" == "1" ]]; then
         # Native window is 1,048,576 (YaRN x16). Default to 131072: the full 1M
@@ -778,7 +804,11 @@ echo "Configuration:"
 echo "  Container dir:    ${CONTAINER_DIR}"
 echo "  Model:            ${MODEL}"
 echo "  Tensor Parallel:  ${TP_SIZE}"
-echo "  GPU Memory:       ${GPU_MEM_UTIL}"
+if [[ "${IS_MISTRAL5}" == "1" && "${GPU_MEM_UTIL_EXPLICIT}" == "0" ]]; then
+    echo "  GPU Memory:       <sized by vLLM from measured memory>"
+else
+    echo "  GPU Memory:       ${GPU_MEM_UTIL}"
+fi
 echo "  Max Model Len:    ${MAX_MODEL_LEN}"
 echo "  Port:             ${PORT}"
 echo "  Log Level:        ${VLLM_LOGGING_LEVEL}"
@@ -986,6 +1016,38 @@ if [[ "${IS_GLM53_FLASH}" == "1" && "${IS_AWQ}" == "0" ]]; then
     # full weight load and capture to find out. 128 keeps 37% margin and is a
     # CUDA-graph capture size, so no graph is wasted rounding up.
     GLM53_FLASH_MAX_NUM_SEQS="${GLM53_FLASH_MAX_NUM_SEQS:-128}"
+fi
+
+# Mistral 5 runtime profile.
+if [[ "${IS_MISTRAL5}" == "1" ]]; then
+    # The sparse-attention indexer scores with DeepGEMM kernels, so our global
+    # VLLM_USE_DEEP_GEMM=0 default would take them away. Upstream's H200
+    # validation ran with DeepGEMM on.
+    if [[ "${VLLM_USE_DEEP_GEMM_EXPLICIT}" == "0" ]]; then
+        export VLLM_USE_DEEP_GEMM=1
+    fi
+    # The Rust frontend has no `mistral` chat renderer and dies at startup with
+    # "unknown renderer 'mistral'" (vllm PR#77178).
+    export VLLM_USE_RUST_FRONTEND="${VLLM_USE_RUST_FRONTEND:-0}"
+    # Flash is 241 GiB off Lustre plus graph capture; vLLM's default is 600 s.
+    export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-3600}"
+
+    # CONCURRENCY CAP — required on 96 GB cards. Every linear-attention layer keeps
+    # recurrent state per sequence: ~30 MiB (Nano) / ~16 MiB per rank (Flash). At
+    # vLLM's default of 1024 sequences that is ~30 / ~16 GiB per card. Measured
+    # upstream on a 96 GB RTX PRO 6000: Nano at 1M FAILS with "No available memory
+    # for the cache blocks" by default, and boots with 32 (4.93M-token pool).
+    # The -1m presets lower these further.
+    if [[ -z "${MISTRAL5_MAX_NUM_SEQS}" ]]; then
+        if [[ "${MODEL,,}" == *"flash"* ]]; then
+            MISTRAL5_MAX_NUM_SEQS=64
+        else
+            MISTRAL5_MAX_NUM_SEQS=128
+        fi
+    fi
+    # KV dtype is left to vLLM: it picks fp8_ds_mla, which IS supported on Hopper
+    # here (unlike GLM-5.3-Flash). So is the prefill workspace factor, which it
+    # lowers to 2 by itself above 256K.
 fi
 
 # DeepSeek-V4.1-Flash runtime profile — and THE reason this preset exists on
@@ -1255,7 +1317,7 @@ fi
 # from whatever is installed — if nothing works, the error will tell us what
 # to install.
 if [[ -z "${VLLM_ATTENTION_BACKEND}" ]]; then
-    if [[ "${IS_GLM5}" == "1" || "${IS_KIMI}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_BOREALIS}" == "1" || "${IS_DSV4}" == "1" || "${IS_GLM53_FLASH}" == "1" || "${IS_DSV41}" == "1" ]]; then
+    if [[ "${IS_GLM5}" == "1" || "${IS_KIMI}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_BOREALIS}" == "1" || "${IS_DSV4}" == "1" || "${IS_GLM53_FLASH}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" ]]; then
         # Don't force FLASH_ATTN — these need vLLM to auto-select a special backend:
         #   GLM-5.3-Flash HYBRID *and* sparse-MLA in one model: 34 KDA linear-attn
         #     layers (need a GDN kernel + recurrent state) interleaved with 11 NoPE
@@ -1340,6 +1402,12 @@ elif [[ "${ENABLE_SPECULATIVE}" == "auto" ]]; then
         echo "[INFO] GLM-5.2 MTP-grafted checkpoint: auto-enabling MTP speculative decoding"
     elif [[ "${IS_GLM52}" == "1" ]]; then
         echo "[INFO] GLM-5.2 (non-MTP checkpoint): MTP not auto-enabled — cyankiwi AWQ lacks layer-78 weights. Use an MTP-grafted checkpoint (path contains 'MTP') to enable it."
+    fi
+    # Mistral 5: ON. The head is trained at depth 3, upstream validated it on H200
+    # for both sizes, and the pinned image has the draft-layer fix (PR#75718).
+    if [[ "${IS_MISTRAL5}" == "1" ]]; then
+        USE_SPECULATIVE=1
+        echo "[INFO] Mistral 5: MTP ON by default. ENABLE_SPECULATIVE=0 to disable (also frees the draft layer's memory)."
     fi
     # GLM-5.3-Flash: MTP is OPT-IN on the first serve, despite the head being real.
     #
@@ -1446,6 +1514,10 @@ if [[ "${USE_SPECULATIVE}" == "1" ]]; then
         echo "  Enabled:          yes"
         echo "  Method:           MTP (Multi-Token Prediction)"
         echo "  Spec Tokens:      ${MTP_SPECULATIVE_TOKENS}"
+    elif [[ "${IS_MISTRAL5}" == "1" ]]; then
+        echo "  Enabled:          yes"
+        echo "  Method:           MTP (built-in head)"
+        echo "  Spec Tokens:      ${MISTRAL5_MTP_SPECULATIVE_TOKENS}"
     elif [[ "${IS_ORNITH}" == "1" && "${ORNITH_SPEC_METHOD}" == "dflash" ]]; then
         echo "  Enabled:          yes"
         echo "  Method:           dflash (drafter ${ORNITH_DFLASH_MODEL})"
@@ -1748,11 +1820,19 @@ fi
 # Build vLLM command
 # -----------------------------------------------------------------------------
 
+# Mistral 5's vLLM sizes the KV cache from memory measured AFTER warmup and graph
+# capture, and asks for this flag to stay unset; passing 0.90 only shrinks the
+# pool. An explicit GPU_MEM_UTIL still wins.
+_MEM_UTIL_ARGS=()
+if [[ "${IS_MISTRAL5}" != "1" || "${GPU_MEM_UTIL_EXPLICIT}" == "1" ]]; then
+    _MEM_UTIL_ARGS+=("--gpu-memory-utilization" "${GPU_MEM_UTIL}")
+fi
+
 # Use python module invocation (more reliable than vllm CLI which may not be in PATH)
 VLLM_ARGS=(
     "vllm" "serve" "${MODEL}"
     "--tensor-parallel-size" "${TP_SIZE}"
-    "--gpu-memory-utilization" "${GPU_MEM_UTIL}"
+    ${_MEM_UTIL_ARGS[@]+"${_MEM_UTIL_ARGS[@]}"}
     "--max-model-len" "${MAX_MODEL_LEN}"
     "--host" "${HOST}"
     "--port" "${PORT}"
@@ -1849,6 +1929,8 @@ if [[ "${USE_SPECULATIVE}" == "1" ]]; then
         # The count is required (see the knob above) — an empty value would be
         # rejected at config validation, so fall back to the trained 5.
         SPEC_CONFIG='{"method": "dspark", "num_speculative_tokens": '${DSV41_SPECULATIVE_TOKENS:-5}'}'
+    elif [[ "${IS_MISTRAL5}" == "1" ]]; then
+        SPEC_CONFIG='{"method": "mtp", "num_speculative_tokens": '${MISTRAL5_MTP_SPECULATIVE_TOKENS}'}'
     elif [[ "${IS_GLM_MOE}" == "1" ]]; then
         # GLM-4.7/GLM-5.1 use MTP (Multi-Token Prediction) speculative decoding
         SPEC_CONFIG='{"method": "mtp", "num_speculative_tokens": '${MTP_SPECULATIVE_TOKENS}'}'
@@ -2012,6 +2094,17 @@ if [[ "${IS_ORNITH}" == "1" ]]; then
     fi
 fi
 
+# Mistral 5 serve arguments (vLLM recipe). The repos have no config.json, only
+# params.json + tekken.json, hence the two `mistral` format flags.
+if [[ "${IS_MISTRAL5}" == "1" ]]; then
+    VLLM_ARGS+=("--tokenizer-mode" "mistral" "--config-format" "mistral")
+    [[ -n "${MISTRAL5_TOOL_PARSER}" ]] && VLLM_ARGS+=("--tool-call-parser" "${MISTRAL5_TOOL_PARSER}")
+    [[ -n "${MISTRAL5_REASONING_PARSER}" ]] && VLLM_ARGS+=("--reasoning-parser" "${MISTRAL5_REASONING_PARSER}")
+    [[ "${ENABLE_AUTO_TOOL_CHOICE}" == "1" ]] && VLLM_ARGS+=("--enable-auto-tool-choice")
+    [[ -n "${SERVED_MODEL_NAME}" ]] && VLLM_ARGS+=("--served-model-name" "${SERVED_MODEL_NAME}")
+    VLLM_ARGS+=("--max-num-seqs" "${MISTRAL5_MAX_NUM_SEQS}")
+fi
+
 # DeepSeek-V4-Flash serve arguments.
 if [[ "${IS_DSV4}" == "1" ]]; then
     [[ -n "${DSV4_TOOL_PARSER}" ]] && VLLM_ARGS+=("--tool-call-parser" "${DSV4_TOOL_PARSER}")
@@ -2155,6 +2248,14 @@ estimate_loading_time() {
 
     # Detect model size from name patterns
     case "${model,,}" in  # lowercase for matching
+        *nemochonk*flash*)
+            estimate="not measured yet"
+            size_hint="422B params @ MXFP4 (~241 GiB weights)"
+            ;;
+        *nemochonk*nano*)
+            estimate="not measured yet"
+            size_hint="95B params @ MXFP4 (~59 GiB weights)"
+            ;;
         *glm-4.7*|*glm4.7*)
             if [[ "${model,,}" == *awq* ]]; then
                 estimate="10-20 minutes"

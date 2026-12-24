@@ -1263,6 +1263,18 @@ start_server_job() {
         # split allocation. --ntasks=1 keeps it a single task (run_vllm_server.sh
         # launches vllm directly, no srun/Ray for single-node).
         sbatch_opts="--nodes=1 --ntasks=1 --gpus-per-node=${gpus_per_node} --cpus-per-task=$((gpus_per_node * 8))"
+        # Host memory for PARTIAL-node jobs. run_vllm_server.sh has `#SBATCH --mem=0`,
+        # which reserves ALL of a node's memory (808 GB) even for one GPU, so the job
+        # can only start on an otherwise empty node. Measured 2026-12-24: job 3414992
+        # sat pending for 2 h that way with ~20 nodes offering a free GPU, and started
+        # within seconds once cut to 200 GB. A node has ~200 GB per GPU; Mistral 5 Nano
+        # peaked under 90 GB. Whole-node jobs keep --mem=0. Raise SERVER_MEM if you
+        # offload a lot to Grace memory (CPU_OFFLOAD_GB / KV_OFFLOAD_GB).
+        if [[ -n "${SERVER_MEM:-}" ]]; then
+            sbatch_opts+=" --mem=${SERVER_MEM}"
+        elif [[ "${gpus_per_node}" -lt 4 ]]; then
+            sbatch_opts+=" --mem=$((gpus_per_node * 200))G"
+        fi
     fi
 
     # Per-branch job name so two agents' concurrent servers are distinguishable

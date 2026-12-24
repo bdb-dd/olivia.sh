@@ -246,7 +246,7 @@ export ANTHROPIC_BASE_URL=http://localhost:8002 ANTHROPIC_AUTH_TOKEN=x && claude
 | `ornith_122b` | `ornith-ai/Ornith-1.5-122B-FP8` | 4 (1 node) | `vllm-glm53flash-1` (shared) | **New in 1.5.** 122B-A10B, FP8 W8A8 (133 GB, persistent tier), TP=4. ✅ **192 tok/s single-stream, 3,300 @64 with MTP (default on)**, 4.5M-token pool, 17× @256K |
 | `ornith_gh200` | `deepreinforce-ai/Ornith-1.0-35B-FP8` | 1 | `vllm-ornith-1` (shared) | **35B on a single GH200 card** (TP=1), ~3B active, hybrid linear+full attn, multimodal, 256K ctx — max single-user throughput. MTP off (no head in FP8). Shares the `ornith` container, `qwen3_xml`/`qwen3` parsers |
 | `gemma4` | Gemma 4 (31B, multimodal) | 1–2 | `vllm-gemma4-1` | vLLM v0.19.0, AWQ |
-| `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | `vllm-mistral5-1` | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset is not swept yet |
+| `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | `vllm-mistral5-1` | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset: ✅ **5,938 tok/s @256**, 185 single, MTP off (job 3420550) |
 | `mistral5_flash` (alias `mistral5`) | `mistralai/NemoChonk-Flash-422B-A24B-Preview` | 4 (1 node) | `vllm-mistral5-1` (shared) | **Mistral 5 Flash** (NemoChonk preview), 422B/24B-active, one node at TP=4. MXFP4 experts (~241 GiB), otherwise as Nano. `mistral5_flash_1m` serves the full window but **may not fit** on 96 GB cards. **Not yet run** |
 | `devstral` | `mistralai/Devstral-2-123B-Instruct-2512` | 4 | `vllm-devstral-1` | TP=4 |
 | `llama` | `meta-llama/Llama-3.3-70B-Instruct` | 4 | — | TP=4 |
@@ -301,7 +301,7 @@ and `server start` prints it before submitting.
 | `ornith-1.5-122b-1m` | `ornith_122b_1m` | needle-verified with MTP 2026-11-12 (job 2851670) |
 | `ornith-1.0-35b-256k` | `ornith_gh200` | benchmarked 2026-07-16 — its 1.0 container is purge-hollowed |
 | `ornith-1.5-35b-256k` | *(new 2026-11-12)* | benchmarked 2026-11-12 (jobs 2853361, 2853381, 2853393) |
-| `mistral-5-nano-95b-128k` | *(new 2026-12-23)* | not yet run |
+| `mistral-5-nano-95b-128k` | *(new 2026-12-23)* | benchmarked 2026-12-24 (job 3420550) |
 | `mistral-5-nano-95b-1m` | *(new 2026-12-23)* | benchmarked 2026-12-23 (job 3409188), needle-verified at 1.03M |
 | `mistral-5-flash-422b-128k` | *(new 2026-12-23)* | not yet run |
 | `mistral-5-flash-422b-1m` | *(new 2026-12-23)* | not yet run — may not fit on 96 GB cards |
@@ -323,6 +323,7 @@ actually spend.
 
 | preset | model | GPUs | peak aggregate | per GPU |
 |---|---|---:|---:|---:|
+| `mistral5_nano` | Mistral 5 Nano 95B-A7B MXFP4, 256 streams | 1 | 5,938 tok/s | **5,938** |
 | `ornith_gh200` | 35B MoE FP8 | 1 | 4,621 tok/s | **4,621** |
 | `qwen38` | 27B dense FP8 | 1 | 3,162 tok/s | **3,162** |
 | `borealis` | 27B Gemma-3 BF16 | 1 | 2,666 tok/s | **2,666** |
@@ -391,9 +392,35 @@ ready ~5 min after submission. **KV pool 4,993,414 tokens = 4.76× concurrency a
 - ⚠️ Single-stream cells are **one 200-token request each**, and MTP speed depends on the
   text, so treat differences of a few percent (e.g. 512K vs 900K) as noise.
 - **1,600 is not the model's ceiling.** This preset caps at 32 sequences to fit 1M on the
-  card. `mistral-5-nano-95b-128k` allows 128 and has not been swept yet.
+  card. `mistral-5-nano-95b-128k` allows 256 and reaches 5,938 (below).
 - Smoke tests passed: arithmetic with reasoning split out, and `tool_choice="auto"`.
 - Cost: 0.45 GPU-h to build the container, 0.24 GPU-h for this run.
+
+#### `mistral-5-nano-95b-128k` — tuned for concurrency, MTP off · 2026-12-24 (job 3420550)
+
+Preset defaults: 128K window, `max_num_seqs` 256, **MTP off**. KV pool 5,830,133 tokens
+(44.48× @128K). `bench_sweep.py`, `max_tokens=1024`, reasoning on, **0 failures, 0
+preemptions**. Total tok/s, with per-stream in brackets:
+
+| context (actual tokens) | 1 | 8 | 16 | 32 | 64 | 128 | 256 |
+|---|---|---|---|---|---|---|---|
+| 1,071 | 185 (185) | 1,041 (130) | | 2,452 (77) | 3,575 (56) | 4,782 (38) | **5,938** (23) |
+| 8,227 | 183 (183) | | | 2,362 (74) | | 4,521 (36) | 5,546 (22) |
+| 32,767 | 184 (184) | | 1,654 (104) | | 3,651 (57) | | |
+| 129,859 | 180 (180) | 970 (122) | | 2,174 (69) | | | |
+
+**Why MTP is off here.** Same preset, 1K prompts, `max_tokens=1024`, 256 sequences allowed
+(2026-12-23, jobs 3410388 / 3410389):
+
+| total tok/s | 32 | 64 | 128 | 256 | KV pool |
+|---|---|---|---|---|---|
+| **MTP off** | **2,440** | **3,527** | **4,709** | **5,850** | 5.83M tokens |
+| MTP ×3 | 2,154 | 2,831 | 3,703 | 2,768 (62 preemptions, p95 TTFT 72 s) | 4.25M tokens |
+
+- **The highest aggregate per GPU in this README**, and 128K of context costs only 11% at 32
+  streams. ⚠️ TTFTs were prefix-cache warm, so real long prompts add prefill time.
+- MTP's gain at one stream is small on this model (198 vs 185, with different `max_tokens`).
+  The 1M preset still has it on; it was not compared there.
 
 ### Ornith 1.5 `ornith_122b` — 122B-A10B FP8, 1 node × 4 GH200, TP=4 · 2026-11-08 (job 2754478)
 

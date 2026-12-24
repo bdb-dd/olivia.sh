@@ -724,15 +724,19 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
-      "description": "Mistral 5 Nano (NemoChonk preview) 95B/6.7B-active multimodal reasoning MoE on ONE GH200 (TP=1). Hybrid: 32 linear-attention + 8 sparse-MQA layers, 512 MXFP4 experts (~59 GiB), native 1M ctx, MTP x3 ON. Prebuilt vLLM nightly c389fd6. Upstream verified it on H200 (same sm_90 kernels, larger card). Licence restricts model-as-a-service and >$1B-revenue use",
+      "env": {
+        "ENABLE_SPECULATIVE": "0",
+        "MISTRAL5_MAX_NUM_SEQS": "256"
+      },
+      "description": "Mistral 5 Nano (NemoChonk preview) 95B/6.7B-active multimodal reasoning MoE on ONE GH200 (TP=1). Hybrid: 32 linear-attention + 8 sparse-MQA layers, 512 MXFP4 experts (~59 GiB), native 1M ctx. Tuned for concurrency: 256 sequences, MTP OFF (with MTP on, 256 streams fell from 5,850 to 2,768 tok/s). Prebuilt vLLM nightly c389fd6. Upstream verified it on H200 (same sm_90 kernels, larger card). Licence restricts model-as-a-service and >$1B-revenue use",
       "family": "mistral",
       "version": "5-nano",
       "params": "95b",
       "active": "7b",
       "quant": "MXFP4 experts + MXFP8",
       "ctx": "128k",
-      "status": "not yet run",
-      "perf": "—"
+      "status": "benchmarked 2026-12-24 (job 3420550)",
+      "perf": "185 tok/s single, 2,452 @32, 4,782 @128, 5,938 @256; 5.83M-token pool (44x @128K)"
     },
     "mistral-5-nano-95b-1m": {
       "aliases": [

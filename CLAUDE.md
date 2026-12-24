@@ -146,7 +146,7 @@ Unified CLI for managing vLLM on an HPC cluster. Uses SSH ControlMaster for sing
 | `ornith_1m` | `ornith-ai/Ornith-1.5-397B-FP8` | 8 (2 nodes × 4) | The 2-node 397B with the same 1M window. ⚠️ **Not yet verified on the 397B** (the override is shape-agnostic; the 4.42M-token pool fits ~4 × 1M) |
 | `ornith_1n_lowlat` | `ornith-ai/Ornith-1.5-397B-FP8` | 4 (1 node) | Single-user latency shape of `ornith_1n`: MTP + `CPU_OFFLOAD_GB=22`. 75.6 tok/s single, but a 315K-token pool and 229 @64 |
 | `ornith_gh200` | `deepreinforce-ai/Ornith-1.0-35B-FP8` | **1** | **35B on a single GH200 card** (TP=1). FP8 W8A8 (~35 GB, ~3B active), hybrid linear+full attn (auto backend), multimodal, 256K ctx — max single-user throughput. MTP off (no head in FP8). Still points at the (purge-hollowed) 1.0 `ornith` container — not moved to 1.5, `qwen3_xml`/`qwen3` parsers |
-| `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset is not swept yet |
+| `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset: ✅ **5,938 tok/s @256**, 185 single, MTP off (job 3420550) |
 | `mistral5_flash` (alias `mistral5`) | `mistralai/NemoChonk-Flash-422B-A24B-Preview` | 4 (1 node) | **Mistral 5 Flash** (NemoChonk preview), 422B/24B-active, one node at TP=4. MXFP4 experts (~241 GiB), otherwise as Nano. `mistral5_flash_1m` serves the full window but **may not fit** on 96 GB cards. **Not yet run** |
 | `devstral` | `mistralai/Devstral-2-123B-Instruct-2512` | 4 | TP=4 |
 | `llama` | `meta-llama/Llama-3.3-70B-Instruct` | 4 | TP=4 |
@@ -200,7 +200,7 @@ and `server start` prints it before submitting.
 | `ornith-1.5-122b-1m` | `ornith_122b_1m` | needle-verified with MTP 2026-11-12 (job 2851670) |
 | `ornith-1.0-35b-256k` | `ornith_gh200` | benchmarked 2026-07-16 — its 1.0 container is purge-hollowed |
 | `ornith-1.5-35b-256k` | *(new 2026-11-12)* | benchmarked 2026-11-12 (jobs 2853361, 2853381, 2853393) |
-| `mistral-5-nano-95b-128k` | *(new 2026-12-23)* | not yet run |
+| `mistral-5-nano-95b-128k` | *(new 2026-12-23)* | benchmarked 2026-12-24 (job 3420550) |
 | `mistral-5-nano-95b-1m` | *(new 2026-12-23)* | benchmarked 2026-12-23 (job 3409188), needle-verified at 1.03M |
 | `mistral-5-flash-422b-128k` | *(new 2026-12-23)* | not yet run |
 | `mistral-5-flash-422b-1m` | *(new 2026-12-23)* | not yet run — may not fit on 96 GB cards |
@@ -472,6 +472,11 @@ Runs vLLM server with GH200-optimized settings:
 - `MAX_MODEL_LEN`: Maximum context length (default: `131072` for GLM-5.1 — native 205K context with ~260 GB KV cache headroom on 8×GH200 AWQ; `32768` elsewhere)
 - `HF_HOME`: HuggingFace cache directory for model weights (**required**). The value in `mise.local.toml` is the **persistent/projects root** (e.g. `/cluster/projects/<proj>/huggingface`). `olivia.sh` forwards it from your local environment, but for a **work-tier preset** (`"storage": "work"` in `presets.json`) it first rewrites the root to the `/cluster/work` mirror — so `prefetch`/`server start` land a kimi/glm51/glm52 model on `/cluster/work` automatically, while laguna/glm47/etc. stay on the persistent root. `run_vllm_server.sh` errors if it is unset and (correctly, by design now) warns when it resolves under `/cluster/work` (auto-purged after 21–42 days — see "Persistent model cache" under Container/Cache Structure). An explicit `HF_HOME=…` on the command line overrides the per-preset resolution. `HF_CACHE` is a back-compat alias.
 - `HF_TOKEN`: HuggingFace token for gated models. `olivia.sh` forwards it over stdin (kept off argv and out of logs), so it lives only in local config — not the cluster shell.
+- `SERVER_MEM`: host memory for a single-node server job, passed as `--mem=` (e.g. `400G`).
+  Default: 200 GB per GPU for presets that use fewer than 4 GPUs, and the whole node
+  (`--mem=0`) for the rest. Reserving a whole node for a 1-GPU job made it wait for an
+  **empty** node: job 3414992 was pending 2 h, then started within seconds at 200 GB.
+  Raise it if you offload a lot to Grace (`CPU_OFFLOAD_GB`, `KV_OFFLOAD_GB`).
 - `QOS`: SLURM QOS for the server job, passed through as `--qos=` by
   `olivia.sh server start` (default: unset → the account's `nn10104k` QOS).
   **`QOS=devel` is the most effective scheduling lever on this cluster.** Priority
@@ -1320,8 +1325,9 @@ safetensors index:
 > ✅ **Nano at 1M SERVES + BENCHED 2026-12-23** (job 3409188, one GH200): 198 tok/s
 > single, 1,600 @32, 134 tok/s at 900K, 4,993,414-token pool (4.76× @1M), passcode
 > recovered from a 1,028,602-token prompt. See README `## Performance`.
-> ⚠️ **Not run yet:** `mistral-5-nano-95b-128k` and both Flash presets. Upstream verified
-> Flash only on 4× H200 (141 GB per card); **on 96 GB cards it is unproven.**
+> ✅ **Nano at 128K BENCHED 2026-12-24** (job 3420550): 5,938 tok/s at 256 streams. MTP is
+> **off** in that preset: with it on, 256 streams fell to 2,768 tok/s with preemptions.
+> ⚠️ **Not run yet:** both Flash presets. Upstream verified Flash only on 4× H200 (141 GB per card); **on 96 GB cards it is unproven.**
 
 - **MXFP4 is not NVFP4.** Hopper runs it through Humming kernels; no Blackwell needed.
 - **Container: prebuilt, pinned nightly** (`vllm/vllm-openai:nightly-c389fd6…`, arm64).
@@ -1333,7 +1339,8 @@ safetensors index:
   keeps recurrent state per sequence, so vLLM's default of 1024 costs ~30 GiB on Nano.
   Nano at 1M on another 96 GB card **failed** at the default (upstream report); with 32
   it gives a 4.99M-token pool here. We
-  set 128 (Nano) / 64 (Flash), and 32 / 16 at 1M. Override: `MISTRAL5_MAX_NUM_SEQS`.
+  set 256 (Nano 128K) / 64 (Flash 128K), and 32 / 16 at 1M. Override:
+  `MISTRAL5_MAX_NUM_SEQS`.
 - **`--gpu-memory-utilization` is deliberately not passed**: this vLLM measures memory
   after warmup, and a fraction only shrinks the pool. `GPU_MEM_UTIL=…` still works.
 - **DeepGEMM must stay on** (the sparse-attention indexer needs it) and the **Rust
@@ -1354,7 +1361,7 @@ safetensors index:
 # Start with Nano: one GPU, and the shape with the most upstream evidence.
 ./olivia.sh server deploy
 QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano_1m   # validated
-QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano      # 128 streams
+QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano      # 256 streams
 QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_flash
 
 # Prove the 1M window (the defaults of this probe do not work on Mistral 5):

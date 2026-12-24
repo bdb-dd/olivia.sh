@@ -734,7 +734,7 @@ cmd_build() {
                 info "To build a new container:"
                 echo "    ./olivia.sh build <preset>" >&2
                 echo "" >&2
-                echo "Available presets: glm51_v19 (alias: glm51), glm51_v20, glm52, glm53_v27, glm47, kimi, kimi27, laguna, ornith, ornith_gh200, devstral, llama, qwen, generic" >&2
+                echo "Available presets: glm51_v19 (alias: glm51), glm51_v20, glm52, glm53_v27, glm47, kimi, kimi27, laguna, ornith, ornith_gh200, mistral5, devstral, llama, qwen, generic" >&2
                 exit 0
                 ;;
             --presets|-p)
@@ -792,6 +792,11 @@ cmd_build() {
                 echo "  ornith_gh200  Ornith 1.0 35B MoE FP8 (~3B active) on a SINGLE GH200 card"
                 echo "             TP=1, MTP on, 256K ctx — max single-user throughput. Shares"
                 echo "             the ornith container. Aliases: ornith-35b, ornith-1gpu."
+                echo ""
+                echo "  mistral5   Mistral 5 'NemoChonk' previews: Nano 95B-A7B + Flash 422B-A24B"
+                echo "             PREBUILT arm64 vLLM nightly (commit c389fd6); nothing compiled."
+                echo "             One container for both. Serve Nano on 1x GH200, Flash on"
+                echo "             one 4-GPU node; each has a 128k and a 1m preset."
                 echo ""
                 echo "  devstral   Devstral/Mistral models"
                 echo "             vLLM: main, transformers>=4.45.0"
@@ -1258,6 +1263,18 @@ start_server_job() {
         # split allocation. --ntasks=1 keeps it a single task (run_vllm_server.sh
         # launches vllm directly, no srun/Ray for single-node).
         sbatch_opts="--nodes=1 --ntasks=1 --gpus-per-node=${gpus_per_node} --cpus-per-task=$((gpus_per_node * 8))"
+        # Host memory for PARTIAL-node jobs. run_vllm_server.sh has `#SBATCH --mem=0`,
+        # which reserves ALL of a node's memory (808 GB) even for one GPU, so the job
+        # can only start on an otherwise empty node. Measured 2026-12-24: job 3414992
+        # sat pending for 2 h that way with ~20 nodes offering a free GPU, and started
+        # within seconds once cut to 200 GB. A node has ~200 GB per GPU; Mistral 5 Nano
+        # peaked under 90 GB. Whole-node jobs keep --mem=0. Raise SERVER_MEM if you
+        # offload a lot to Grace memory (CPU_OFFLOAD_GB / KV_OFFLOAD_GB).
+        if [[ -n "${SERVER_MEM:-}" ]]; then
+            sbatch_opts+=" --mem=${SERVER_MEM}"
+        elif [[ "${gpus_per_node}" -lt 4 ]]; then
+            sbatch_opts+=" --mem=$((gpus_per_node * 200))G"
+        fi
     fi
 
     # Per-branch job name so two agents' concurrent servers are distinguishable
@@ -1335,7 +1352,7 @@ start_server_job() {
     # able to point each job at its own cache root keeps a weird failure in one
     # from being attributed to the other.
     local _k _v _fwd=""
-    for _k in $(compgen -v | grep -E '^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX)_[A-Z0-9_]+$|^(MAX_MODEL_LEN|MAX_NUM_SEQS|MAX_NUM_BATCHED_TOKENS|GPU_MEM_UTIL|CUDAGRAPH_MODE|KV_CACHE_DTYPE|FORCE_KV_CACHE_DTYPE|CPU_OFFLOAD_GB|CPU_OFFLOAD_PARAMS|KV_OFFLOAD_GB|ENABLE_SPECULATIVE|IDLE_TIMEOUT|SERVED_MODEL_NAME|ATTENTION_BACKEND|ENFORCE_EAGER|TRITON_CACHE_DIR|DG_JIT_CACHE_DIR|TORCHINDUCTOR_CACHE_DIR)$|^VLLM_[A-Z0-9_]+$' 2>/dev/null | sort -u); do
+    for _k in $(compgen -v | grep -E '^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX|MISTRAL5)_[A-Z0-9_]+$|^(MAX_MODEL_LEN|MAX_NUM_SEQS|MAX_NUM_BATCHED_TOKENS|GPU_MEM_UTIL|CUDAGRAPH_MODE|KV_CACHE_DTYPE|FORCE_KV_CACHE_DTYPE|CPU_OFFLOAD_GB|CPU_OFFLOAD_PARAMS|KV_OFFLOAD_GB|ENABLE_SPECULATIVE|IDLE_TIMEOUT|SERVED_MODEL_NAME|ATTENTION_BACKEND|ENFORCE_EAGER|TRITON_CACHE_DIR|DG_JIT_CACHE_DIR|TORCHINDUCTOR_CACHE_DIR)$|^VLLM_[A-Z0-9_]+$' 2>/dev/null | sort -u); do
         case "$_k" in
             *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*APIKEY*|*API_KEY*|*_KEY)
                 warn "refusing to forward ${_k} (looks like a credential; env vars are echoed and visible in \`ps\`)"

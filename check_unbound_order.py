@@ -12,7 +12,7 @@ import io, re, sys
 # Internal per-model knobs: never supplied by olivia.sh's env block, always
 # given their default inside the script, so ordering is entirely on us.
 PREFIX = re.compile(r"^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|"
-                    r"QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX)_[A-Z0-9_]+$")
+                    r"QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX|MISTRAL5)_[A-Z0-9_]+$")
 ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+)?([A-Z][A-Z0-9_]*)=")
 SAFE_REF = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?::[-=?+]|##|%%|#|%)")
 ANY_REF = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}|\$([A-Z][A-Z0-9_]*)\b")

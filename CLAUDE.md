@@ -186,6 +186,7 @@ and `server start` prints it before submitting.
 | `deepseek-4.1-flash-748b-128k` | `dsv41` | benchmarked + tuned 2026-11-06 |
 | `deepseek-4.1-flash-748b-1m` | `dsv41_1m` | benchmarked 2026-11-06 (job 2731395) |
 | `deepseek-4.1-flash-748b-128k-lowlat` | `dsv41_lowlat` | benchmarked 2026-11-06 (job 2731404) |
+| `deepseek-4.1-flash-748b-128k-1214` | `dsv41_1214` | benchmarked 2026-12-26 (job 3442629) |
 | `laguna-s-2.1-118b-128k` | `lagunas21` | benchmarked 2026-08-18 |
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |

@@ -865,7 +865,9 @@ prompts, after a warmup pass, **0 failures and 0 preemptions**:
 | per stream | 150 | 128 | 87 | 79 | 61 | 42 |
 
 - A repeat gave 150 at 1 stream and 4,004 at 64.
-- One stream at a 71,278-token prompt: 105 tok/s, first token after 1.6 s.
+- One stream at a 71,278-token prompt: first token after 1.6 s, then about 155 tok/s, so no slower
+  than at short prompts. `bench_sweep.py` reports 105 because its per-stream figure includes the time
+  spent reading the prompt.
 - Passcode found in prompts of 33,692 and 102,797 tokens. Tool calling and reasoning parsing work.
 - KV pool: 6.27 GiB per GPU, 1,126,460 tokens, 8.6x concurrency at 128K. Weights: 72.57 GiB per GPU.
 - Ready 8 minutes after the job started.

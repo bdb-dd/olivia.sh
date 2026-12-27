@@ -380,7 +380,7 @@
       "quant": "FP8 + fp4 experts",
       "ctx": "128k",
       "status": "benchmarked 2026-12-26 (job 3442629)",
-      "perf": "150 tok/s single, 2,534 @32, 4,004 @64, 5,304 @128; 105 at 71K context; 1.13M-token pool (8.6x @128K)",
+      "perf": "150 tok/s single, 2,534 @32, 4,004 @64, 5,304 @128; ~155 at 71K context (excluding prompt reading); 1.13M-token pool (8.6x @128K)",
       "variant": "1214"
     },
     "laguna-s-2.1-118b-128k": {

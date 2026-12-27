@@ -188,6 +188,7 @@ and `server start` prints it before submitting.
 | `deepseek-4.1-flash-748b-128k-lowlat` | `dsv41_lowlat` | benchmarked 2026-11-06 (job 2731404) |
 | `laguna-s-2.1-118b-128k` | `lagunas21` | benchmarked 2026-08-18 |
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
+| `qwen-4-35b-1m` | `qwen4_35b` | benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |
 | `kimi-k2.6-1t-128k-2n` | `kimi` | benchmarked 2026-06-20 (eager) |
 | `kimi-k2.7-code-1t-128k-2n` | `kimi27` | benchmarked 2026-06-20 (eager) |

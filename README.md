@@ -290,6 +290,7 @@ and `server start` prints it before submitting.
 | `deepseek-4.1-flash-748b-128k-1214` | `dsv41_1214` | benchmarked 2026-12-26 (job 3442629) |
 | `laguna-s-2.1-118b-128k` | `lagunas21` | benchmarked 2026-08-18 |
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
+| `qwen-4-35b-1m` | `qwen4_35b` | benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |
 | `kimi-k2.6-1t-128k-2n` | `kimi` | benchmarked 2026-06-20 (eager) |
 | `kimi-k2.7-code-1t-128k-2n` | `kimi27` | benchmarked 2026-06-20 (eager) |
@@ -325,6 +326,7 @@ actually spend.
 | preset | model | GPUs | peak aggregate | per GPU |
 |---|---|---:|---:|---:|
 | `mistral5_nano` | Mistral 5 Nano 95B-A7B MXFP4, 256 streams | 1 | 5,938 tok/s | **5,938** |
+| `qwen4_35b` | Qwen4 35B-A3B FP8, MTP, 128 streams | 1 | 4,961 tok/s | **4,961** |
 | `ornith_gh200` | 35B MoE FP8 | 1 | 4,621 tok/s | **4,621** |
 | `qwen38` | 27B dense FP8 | 1 | 3,162 tok/s | **3,162** |
 | `borealis` | 27B Gemma-3 BF16 | 1 | 2,666 tok/s | **2,666** |
@@ -851,6 +853,41 @@ Stable 1→64 (0 failures, no decode wedge — RayExecutorV2). Single-stream is 
 
 ### GLM-5.3 (`glm53` / `glm53_v27`) — not yet run
 No allocation spent. GLM-5.3's weights were still unpublished as of 2026-08-17 (announced 2026-08-14, open weights promised ~2 weeks out), so neither preset has been prefetched, built, or served. `glm53` is expected to match the GLM-5.2 row above exactly — it is the same base on the same container.
+
+### Qwen4 35B-A3B (`qwen4_35b`) — benchmarked 2026-12-27
+`Qwen/Qwen4-35B-A3B-FP8` on **one GH200**, full native 1M window, in the `mistral5` container (vLLM
+nightly `c389fd6`). NVFP4 KV cache, FP8 indexer cache, MTP x3 on.
+
+Job 3466601. `bench_sweep.py`, `max_tokens=512`, 1,049-token prompts, after a warmup pass,
+**0 failures and 0 preemptions**:
+
+| streams | 1 | 4 | 16 | 32 | 64 | 128 | 132 | 256 |
+|---|---|---|---|---|---|---|---|---|
+| total tok/s | 233 | 685 | 1,926 | 2,767 | 3,917 | **4,961** | 2,565 | 3,249 |
+
+- **Do not go above 128 streams with MTP on.** Throughput halves between 128 and 132. CUDA graphs
+  are captured up to 512 tokens per step, and MTP x3 uses 4 per stream. The sweep ran with a cap of
+  256; the preset now caps at 128, so extra requests wait. Raising the capture size, or turning MTP
+  off, is untested.
+- Memory holds about 143 streams, far fewer than the 7,527,927-token pool suggests, because each one
+  also keeps linear-attention state.
+- Repeat run: 258 at 1 stream, 3,940 at 64.
+- Passcode found in prompts of 33,987, 207,160 and **1,036,720** tokens (the last took 36.6 s).
+- Average accepted length about 2.1 (1.0 would mean no gain from MTP).
+- Weights: 37.23 GiB on the GPU. Ready 4 minutes after the job started.
+
+One stream at longer contexts. The tool's per-stream figure includes reading the prompt, so the last
+column works out the writing speed alone, as 512 tokens / (total time - time to first token):
+
+| prompt tokens | time to first token | including prompt | writing only |
+|---|---|---|---|
+| 127,672 | 3.7 s | 92 tok/s | ~260 tok/s |
+| 255,286 | 4.0 s | 87 tok/s | ~260 tok/s |
+| 897,360 | 23.2 s | 21 tok/s | ~300 tok/s |
+
+Each prompt starts with the previous one, so the last two first-token times benefit from the prefix
+cache and would be longer from cold.
+
 ### DeepSeek-V4.1-Flash-1214 (`dsv41_1214`) — benchmarked 2026-12-26
 Updated weights (2026-12-12) of the 1017 build below. `config.json` and all 96,085 tensor names are
 identical, so it runs with the same settings. It uses the `mistral5` container (vLLM nightly

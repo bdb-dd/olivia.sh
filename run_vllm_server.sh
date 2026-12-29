@@ -204,6 +204,16 @@ MISTRAL5_REASONING_PARSER="${MISTRAL5_REASONING_PARSER:-mistral}"
 MISTRAL5_MTP_SPECULATIVE_TOKENS="${MISTRAL5_MTP_SPECULATIVE_TOKENS:-3}"
 # Decode-concurrency cap. Empty = pick by model size in the IS_MISTRAL5 block.
 MISTRAL5_MAX_NUM_SEQS="${MISTRAL5_MAX_NUM_SEQS:-}"
+# --- Qwen4 35B-A3B -----------------------------------------------------------
+QWEN4_TOOL_PARSER="${QWEN4_TOOL_PARSER:-qwen4}"
+QWEN4_REASONING_PARSER="${QWEN4_REASONING_PARSER:-qwen4}"
+QWEN4_MTP_SPECULATIVE_TOKENS="${QWEN4_MTP_SPECULATIVE_TOKENS:-3}"  # vLLM recipe value
+QWEN4_INDEXER_KV_DTYPE="${QWEN4_INDEXER_KV_DTYPE:-fp8}"
+# 128 is a measured cliff, not a guess: CUDA graphs are captured up to 512 tokens
+# per step, and MTP x3 uses 4 per sequence. 128 streams gave 4,946 tok/s, 132 gave
+# 2,565 (job 3466601). Memory also runs out at ~143 sequences, because of the
+# linear-attention state each one keeps.
+QWEN4_MAX_NUM_SEQS="${QWEN4_MAX_NUM_SEQS:-128}"
 # ENABLE_AUTO_TOOL_CHOICE default is model-dependent and gets resolved after
 # GLM detection below: 1 for GLM MoE models (tool parser is always set),
 # 0 elsewhere. Users can still override explicitly.
@@ -645,6 +655,17 @@ if [[ "${MODEL,,}" == *"nemochonk"* || "${MODEL,,}" == *"mistral-5"* ]]; then
     IS_MISTRAL5=1
 fi
 
+# Detect Qwen4 (Qwen/Qwen4-35B-A3B[-FP8]). From its config.json (2026-12-27):
+#   - arch Qwen4MoeForConditionalGeneration, multimodal, native 1M ctx (no YaRN).
+#   - HYBRID attention: 30 Gated-DeltaNet layers + 10 sparse-attention layers, so
+#     vLLM must auto-select the backend.
+#   - 256 experts (top-8), block-FP8 [128,128] -> DeepGEMM lane, like qwen38.
+#   - a ~20 GB N-gram table that vLLM keeps in host memory by default.
+IS_QWEN4=0
+if [[ "${MODEL,,}" == *"qwen4-"* ]]; then
+    IS_QWEN4=1
+fi
+
 # Kimi K2.6's fused MLA op (vllm.min_latency_fused_qkv_a_proj) has no fake/meta
 # dispatch, so vLLM's torch.compile/CUDAGraph path fails during profile_run on
 # this multi-node PP setup ("Multiple dispatch failed ... NotImplemented", from
@@ -719,7 +740,7 @@ fi
 # any OpenAI tool-using client (Claude Code via anthropic_proxy.py, etc.).
 # ``${VAR+x}`` distinguishes "user explicitly set (even to 0)" from "unset".
 if [[ -z "${ENABLE_AUTO_TOOL_CHOICE+x}" ]]; then
-    if [[ "${IS_GLM_MOE}" == "1" || "${IS_KIMI}" == "1" || "${IS_LAGUNA}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_DSV4}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" ]]; then
+    if [[ "${IS_GLM_MOE}" == "1" || "${IS_KIMI}" == "1" || "${IS_LAGUNA}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_DSV4}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" ]]; then
         ENABLE_AUTO_TOOL_CHOICE=1
     else
         ENABLE_AUTO_TOOL_CHOICE=0
@@ -738,6 +759,9 @@ if [[ -z "${MAX_MODEL_LEN+x}" ]]; then
         # 128-token sliding window per layer. 131072 is still the default because
         # weights, not cache, are what is tight on 96 GB cards — but raising this
         # costs far less than on any other preset we run.
+        MAX_MODEL_LEN=131072
+    elif [[ "${IS_QWEN4}" == "1" ]]; then
+        # Native window is 1,048,576; the -1m preset raises this.
         MAX_MODEL_LEN=131072
     elif [[ "${IS_MISTRAL5}" == "1" ]]; then
         # Native window is 1,048,576 (no YaRN). 128K by default, like the other
@@ -804,7 +828,7 @@ echo "Configuration:"
 echo "  Container dir:    ${CONTAINER_DIR}"
 echo "  Model:            ${MODEL}"
 echo "  Tensor Parallel:  ${TP_SIZE}"
-if [[ "${IS_MISTRAL5}" == "1" && "${GPU_MEM_UTIL_EXPLICIT}" == "0" ]]; then
+if [[ ( "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" ) && "${GPU_MEM_UTIL_EXPLICIT}" == "0" ]]; then
     echo "  GPU Memory:       <sized by vLLM from measured memory>"
 else
     echo "  GPU Memory:       ${GPU_MEM_UTIL}"
@@ -1048,6 +1072,19 @@ if [[ "${IS_MISTRAL5}" == "1" ]]; then
     # KV dtype is left to vLLM: it picks fp8_ds_mla, which IS supported on Hopper
     # here (unlike GLM-5.3-Flash). So is the prefill workspace factor, which it
     # lowers to 2 by itself above 256K.
+fi
+
+# Qwen4 runtime profile (vLLM recipe, Hopper settings).
+if [[ "${IS_QWEN4}" == "1" ]]; then
+    if [[ "${VLLM_USE_DEEP_GEMM_EXPLICIT}" == "0" ]]; then
+        export VLLM_USE_DEEP_GEMM=1
+    fi
+    export VLLM_USE_RUST_FRONTEND="${VLLM_USE_RUST_FRONTEND:-1}"
+    # The first start JIT-compiles kernels and can outlast vLLM's 600 s default.
+    export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-3600}"
+    # The model is trained for an NVFP4 KV cache, and the recipe uses it on Hopper
+    # too. This is the CACHE only: NVFP4 *weights* are still Blackwell-only here.
+    KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-nvfp4}"
 fi
 
 # DeepSeek-V4.1-Flash runtime profile — and THE reason this preset exists on
@@ -1317,7 +1354,7 @@ fi
 # from whatever is installed — if nothing works, the error will tell us what
 # to install.
 if [[ -z "${VLLM_ATTENTION_BACKEND}" ]]; then
-    if [[ "${IS_GLM5}" == "1" || "${IS_KIMI}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_BOREALIS}" == "1" || "${IS_DSV4}" == "1" || "${IS_GLM53_FLASH}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" ]]; then
+    if [[ "${IS_GLM5}" == "1" || "${IS_KIMI}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_BOREALIS}" == "1" || "${IS_DSV4}" == "1" || "${IS_GLM53_FLASH}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" ]]; then
         # Don't force FLASH_ATTN — these need vLLM to auto-select a special backend:
         #   GLM-5.3-Flash HYBRID *and* sparse-MLA in one model: 34 KDA linear-attn
         #     layers (need a GDN kernel + recurrent state) interleaved with 11 NoPE
@@ -1408,6 +1445,11 @@ elif [[ "${ENABLE_SPECULATIVE}" == "auto" ]]; then
     if [[ "${IS_MISTRAL5}" == "1" ]]; then
         USE_SPECULATIVE=1
         echo "[INFO] Mistral 5: MTP ON by default. ENABLE_SPECULATIVE=0 to disable (also frees the draft layer's memory)."
+    fi
+    # Qwen4: ON, as in the vLLM recipe.
+    if [[ "${IS_QWEN4}" == "1" ]]; then
+        USE_SPECULATIVE=1
+        echo "[INFO] Qwen4: MTP ON by default. ENABLE_SPECULATIVE=0 to disable."
     fi
     # GLM-5.3-Flash: MTP is OPT-IN on the first serve, despite the head being real.
     #
@@ -1518,6 +1560,10 @@ if [[ "${USE_SPECULATIVE}" == "1" ]]; then
         echo "  Enabled:          yes"
         echo "  Method:           MTP (built-in head)"
         echo "  Spec Tokens:      ${MISTRAL5_MTP_SPECULATIVE_TOKENS}"
+    elif [[ "${IS_QWEN4}" == "1" ]]; then
+        echo "  Enabled:          yes"
+        echo "  Method:           MTP (built-in head)"
+        echo "  Spec Tokens:      ${QWEN4_MTP_SPECULATIVE_TOKENS}"
     elif [[ "${IS_ORNITH}" == "1" && "${ORNITH_SPEC_METHOD}" == "dflash" ]]; then
         echo "  Enabled:          yes"
         echo "  Method:           dflash (drafter ${ORNITH_DFLASH_MODEL})"
@@ -1820,11 +1866,11 @@ fi
 # Build vLLM command
 # -----------------------------------------------------------------------------
 
-# Mistral 5's vLLM sizes the KV cache from memory measured AFTER warmup and graph
+# The vLLM build that serves Mistral 5 and Qwen4 sizes the KV cache from memory measured AFTER warmup and graph
 # capture, and asks for this flag to stay unset; passing 0.90 only shrinks the
 # pool. An explicit GPU_MEM_UTIL still wins.
 _MEM_UTIL_ARGS=()
-if [[ "${IS_MISTRAL5}" != "1" || "${GPU_MEM_UTIL_EXPLICIT}" == "1" ]]; then
+if [[ ( "${IS_MISTRAL5}" != "1" && "${IS_QWEN4}" != "1" ) || "${GPU_MEM_UTIL_EXPLICIT}" == "1" ]]; then
     _MEM_UTIL_ARGS+=("--gpu-memory-utilization" "${GPU_MEM_UTIL}")
 fi
 
@@ -1931,6 +1977,8 @@ if [[ "${USE_SPECULATIVE}" == "1" ]]; then
         SPEC_CONFIG='{"method": "dspark", "num_speculative_tokens": '${DSV41_SPECULATIVE_TOKENS:-5}'}'
     elif [[ "${IS_MISTRAL5}" == "1" ]]; then
         SPEC_CONFIG='{"method": "mtp", "num_speculative_tokens": '${MISTRAL5_MTP_SPECULATIVE_TOKENS}'}'
+    elif [[ "${IS_QWEN4}" == "1" ]]; then
+        SPEC_CONFIG='{"method": "mtp", "num_speculative_tokens": '${QWEN4_MTP_SPECULATIVE_TOKENS}', "index_share_for_mtp_iteration": true}'
     elif [[ "${IS_GLM_MOE}" == "1" ]]; then
         # GLM-4.7/GLM-5.1 use MTP (Multi-Token Prediction) speculative decoding
         SPEC_CONFIG='{"method": "mtp", "num_speculative_tokens": '${MTP_SPECULATIVE_TOKENS}'}'
@@ -2103,6 +2151,17 @@ if [[ "${IS_MISTRAL5}" == "1" ]]; then
     [[ "${ENABLE_AUTO_TOOL_CHOICE}" == "1" ]] && VLLM_ARGS+=("--enable-auto-tool-choice")
     [[ -n "${SERVED_MODEL_NAME}" ]] && VLLM_ARGS+=("--served-model-name" "${SERVED_MODEL_NAME}")
     VLLM_ARGS+=("--max-num-seqs" "${MISTRAL5_MAX_NUM_SEQS}")
+fi
+
+# Qwen4 serve arguments (vLLM recipe).
+if [[ "${IS_QWEN4}" == "1" ]]; then
+    [[ -n "${QWEN4_TOOL_PARSER}" ]] && VLLM_ARGS+=("--tool-call-parser" "${QWEN4_TOOL_PARSER}")
+    [[ -n "${QWEN4_REASONING_PARSER}" ]] && VLLM_ARGS+=("--reasoning-parser" "${QWEN4_REASONING_PARSER}")
+    [[ "${ENABLE_AUTO_TOOL_CHOICE}" == "1" ]] && VLLM_ARGS+=("--enable-auto-tool-choice")
+    [[ -n "${SERVED_MODEL_NAME}" ]] && VLLM_ARGS+=("--served-model-name" "${SERVED_MODEL_NAME}")
+    VLLM_ARGS+=("--trust-remote-code" "--enable-prefix-caching")
+    [[ -n "${QWEN4_INDEXER_KV_DTYPE}" ]] && VLLM_ARGS+=("--attention-config.indexer_kv_dtype" "${QWEN4_INDEXER_KV_DTYPE}")
+    VLLM_ARGS+=("--max-num-seqs" "${QWEN4_MAX_NUM_SEQS}")
 fi
 
 # DeepSeek-V4-Flash serve arguments.

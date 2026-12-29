@@ -431,6 +431,33 @@
       "status": "benchmarked 2026-08-18",
       "perf": "86 tok/s single, 3,162 @64 (MTP unmeasured)"
     },
+    "qwen-4-35b-1m": {
+      "aliases": [
+        "qwen4",
+        "qwen4_35b",
+        "qwen4-35b",
+        "qwen4-35b-a3b"
+      ],
+      "model": "Qwen/Qwen4-35B-A3B-FP8",
+      "nodes": 1,
+      "gpus": 1,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "env": {
+        "MAX_MODEL_LEN": "1048576"
+      },
+      "description": "Qwen4 35B/3B-active multimodal reasoning MoE on ONE GH200 (TP=1), full native 1,048,576 window (no YaRN). Hybrid: 30 Gated-DeltaNet + 10 sparse-attention layers, block FP8 (~37 GiB on the GPU) plus a ~20 GB N-gram table in Grace memory. NVFP4 KV cache, MTP x3 ON, capped at 128 sequences (throughput halves above that). Runs in the mistral5 container (prebuilt vLLM nightly c389fd6). Apache 2.0",
+      "family": "qwen",
+      "version": "4",
+      "params": "35b",
+      "active": "3b",
+      "quant": "block FP8",
+      "ctx": "1m",
+      "status": "benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M",
+      "perf": "233-258 tok/s single, 3,917 @64, 4,961 @128 with MTP (default); 7.53M-token pool (7.2x @1M)"
+    },
     "glm-4.7-358b-32k": {
       "aliases": [
         "glm47",

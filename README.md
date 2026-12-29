@@ -287,6 +287,7 @@ and `server start` prints it before submitting.
 | `deepseek-4.1-flash-748b-128k` | `dsv41` | benchmarked + tuned 2026-11-06 |
 | `deepseek-4.1-flash-748b-1m` | `dsv41_1m` | benchmarked 2026-11-06 (job 2731395) |
 | `deepseek-4.1-flash-748b-128k-lowlat` | `dsv41_lowlat` | benchmarked 2026-11-06 (job 2731404) |
+| `deepseek-4.1-flash-748b-128k-1214` | `dsv41_1214` | benchmarked 2026-12-26 (job 3442629) |
 | `laguna-s-2.1-118b-128k` | `lagunas21` | benchmarked 2026-08-18 |
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |
@@ -329,6 +330,7 @@ actually spend.
 | `borealis` | 27B Gemma-3 BF16 | 1 | 2,666 tok/s | **2,666** |
 | `lagunas21` | Laguna S 2.1 FP8 | 4 | 7,751 tok/s | **1,938** |
 | `mistral5_nano_1m` | Mistral 5 Nano 95B-A7B MXFP4, MTP (≤32 streams) | 1 | 1,600 tok/s | **1,600** |
+| `dsv41_1214` | DeepSeek V4.1 Flash 1214, **748B** + Engram offload, 128 streams | 4 | 5,304 tok/s | **1,326** |
 | `ornith_122b` | Ornith 1.5 122B-A10B FP8, MTP | 4 | 3,300 tok/s | **825** |
 | `dsv41` | **748B** + Engram offload | 4 | 2,465 tok/s | **616** |
 | `laguna` | Laguna M.1 FP8 | 4 | 2,056 tok/s | **514** |
@@ -849,6 +851,38 @@ Stable 1→64 (0 failures, no decode wedge — RayExecutorV2). Single-stream is 
 
 ### GLM-5.3 (`glm53` / `glm53_v27`) — not yet run
 No allocation spent. GLM-5.3's weights were still unpublished as of 2026-08-17 (announced 2026-08-14, open weights promised ~2 weeks out), so neither preset has been prefetched, built, or served. `glm53` is expected to match the GLM-5.2 row above exactly — it is the same base on the same container.
+### DeepSeek-V4.1-Flash-1214 (`dsv41_1214`) — benchmarked 2026-12-26
+Updated weights (2026-12-12) of the 1017 build below. `config.json` and all 96,085 tensor names are
+identical, so it runs with the same settings. It uses the `mistral5` container (vLLM nightly
+`c389fd6`) instead of `glm53flash`.
+
+Job 3442629, one node (TP=4), 131K window, DSpark off. `bench_sweep.py`, `max_tokens=512`, 776-token
+prompts, after a warmup pass, **0 failures and 0 preemptions**:
+
+| streams | 1 | 4 | 16 | 32 | 64 | 128 |
+|---|---|---|---|---|---|---|
+| total tok/s | 150 | 510 | 1,390 | 2,534 | 3,914 | **5,304** |
+| per stream | 150 | 128 | 87 | 79 | 61 | 42 |
+
+- A repeat gave 150 at 1 stream and 4,004 at 64.
+- One stream at a 71,278-token prompt: first token after 1.6 s, then about 155 tok/s, so no slower
+  than at short prompts. `bench_sweep.py` reports 105 because its per-stream figure includes the time
+  spent reading the prompt.
+- Passcode found in prompts of 33,692 and 102,797 tokens. Tool calling and reasoning parsing work.
+- KV pool: 6.27 GiB per GPU, 1,126,460 tokens, 8.6x concurrency at 128K. Weights: 72.57 GiB per GPU.
+- Ready 8 minutes after the job started.
+
+1017 on vLLM v0.32.1 measured 109 tok/s single, 2,454 @64 and a 229,815-token pool. Most of the
+settings match, but the vLLM version changed along with the weights, so **do not credit the gain to
+the weights alone**. The 1M and DSpark settings below have not been tried with 1214.
+
+The log's `CUDA_ERROR_NOT_PERMITTED` lines are harmless: FlashInfer tries fabric memory handles,
+which need an IMEX channel, then falls back to POSIX ones.
+
+> **Purge, checked 2026-12-25:** `vllm-glm53flash-1-sandbox` and `vllm-ornith-1-sandbox` have been
+> emptied by the `/cluster/work` cleanup, and the 1017 weights are gone. Presets that use them need a
+> rebuild and a new prefetch before they will start.
+
 ### DeepSeek-V4.1-Flash (`dsv41`) — ✅ **SERVING, BENCHMARKED AND TUNED** · 2026-11-03, tuning 2026-11-06
 **748B parameters generating on four GPUs**, job 2697324 on gpu-1-50. Engine init 119.71 s, CUDA graphs captured 100%, zero errors, `OpenAI server is ready to accept requests`. A completion returned `dsv41 online` with reasoning split into its own field, so the `deepseek_v41` tokenizer/tool/reasoning parsers all resolve.
 

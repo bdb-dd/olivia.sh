@@ -483,8 +483,8 @@
       "quant": "BF16",
       "ctx": "1m",
       "variant": "x4",
-      "status": "benchmarked 2026-12-29 (job 3483380), before the stream-interval fix",
-      "perf": "61 tok/s single, 9,106-10,153 @256, 13,108 @512, 14,851-15,413 @1024; 4 x 2.23M-token pools"
+      "status": "benchmarked 2026-12-29 (jobs 3483380, 3484886)",
+      "perf": "61 tok/s single, 12,824 @512, 18,090 @1024 with 1K replies; writes at ~26,000 tok/s once prompts are read; 4 x 2.23M-token pools"
     },
     "glm-4.7-358b-32k": {
       "aliases": [

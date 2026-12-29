@@ -291,7 +291,7 @@ and `server start` prints it before submitting.
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
 | `qwen-4-35b-1m` | `qwen4_35b` | benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M |
 | `muse-glimmer-1.5-30b-1m` | `muse_glimmer` | benchmarked 2026-12-29 (job 3483379), needle-verified at 925K |
-| `muse-glimmer-1.5-30b-1m-x4` | `muse_glimmer_x4` | benchmarked 2026-12-29 (job 3483380), before the stream-interval fix |
+| `muse-glimmer-1.5-30b-1m-x4` | `muse_glimmer_x4` | benchmarked 2026-12-29 (jobs 3483380, 3484886) |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |
 | `kimi-k2.6-1t-128k-2n` | `kimi` | benchmarked 2026-06-20 (eager) |
 | `kimi-k2.7-code-1t-128k-2n` | `kimi27` | benchmarked 2026-06-20 (eager) |
@@ -868,7 +868,20 @@ Jobs 3483379 (1 GPU) and 3483380 (4 GPUs). `bench_sweep.py`, `max_tokens=512`, 1
 | 1 GPU, stream interval 18 | | | | | | **6,702** | — | — |
 | 4 GPUs | 61 | 237 | 884 | 3,155 | | 9,106 | 13,108 | **14,851** |
 
-A repeat on 4 GPUs gave 10,153 at 256 and 15,413 at 1,024. It has not been run with the interval set.
+A repeat on 4 GPUs gave 10,153 at 256 and 15,413 at 1,024.
+
+**Do not divide these rows to get the scaling.** They include reading the prompts. The 1-GPU 6,702 was
+measured on prompts already in its prefix cache; the 4-GPU runs read most of theirs fresh. Writing
+speed alone, with every slot busy and the interval at 18 (4 GPUs: job 3484886, 1,024 output tokens):
+
+| | requests active | writing speed |
+|---|---|---|
+| 1 GPU (not streaming, job 3483379) | 256 | 6,300-7,000 tok/s |
+| 4 GPUs | 1,024 | **25,200-27,300 tok/s** |
+
+So four copies write about four times as fast. Over a whole run at 1,024 streams, including ~17 s of
+prompt reading, that came to 14,697 tok/s with 512-token replies and 18,090 with 1,024-token ones. At
+512 tokens the interval made no difference on 4 GPUs (15,193 without streaming).
 
 **Streaming is expensive for this model.** Its parser re-reads the whole reply for every chunk, so the
 cost grows with the square of the reply length. At 256 streams on one GPU:

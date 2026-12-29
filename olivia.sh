@@ -1352,7 +1352,7 @@ start_server_job() {
     # able to point each job at its own cache root keeps a weird failure in one
     # from being attributed to the other.
     local _k _v _fwd=""
-    for _k in $(compgen -v | grep -E '^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX|MISTRAL5|QWEN4)_[A-Z0-9_]+$|^(MAX_MODEL_LEN|MAX_NUM_SEQS|MAX_NUM_BATCHED_TOKENS|GPU_MEM_UTIL|CUDAGRAPH_MODE|KV_CACHE_DTYPE|FORCE_KV_CACHE_DTYPE|CPU_OFFLOAD_GB|CPU_OFFLOAD_PARAMS|KV_OFFLOAD_GB|ENABLE_SPECULATIVE|IDLE_TIMEOUT|SERVED_MODEL_NAME|ATTENTION_BACKEND|ENFORCE_EAGER|TRITON_CACHE_DIR|DG_JIT_CACHE_DIR|TORCHINDUCTOR_CACHE_DIR)$|^VLLM_[A-Z0-9_]+$' 2>/dev/null | sort -u); do
+    for _k in $(compgen -v | grep -E '^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX|MISTRAL5|QWEN4|MUSE_GLIMMER)_[A-Z0-9_]+$|^(MAX_MODEL_LEN|MAX_NUM_SEQS|MAX_NUM_BATCHED_TOKENS|GPU_MEM_UTIL|CUDAGRAPH_MODE|KV_CACHE_DTYPE|FORCE_KV_CACHE_DTYPE|CPU_OFFLOAD_GB|CPU_OFFLOAD_PARAMS|KV_OFFLOAD_GB|ENABLE_SPECULATIVE|IDLE_TIMEOUT|SERVED_MODEL_NAME|STREAM_INTERVAL|ATTENTION_BACKEND|ENFORCE_EAGER|TRITON_CACHE_DIR|DG_JIT_CACHE_DIR|TORCHINDUCTOR_CACHE_DIR)$|^VLLM_[A-Z0-9_]+$' 2>/dev/null | sort -u); do
         case "$_k" in
             *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*APIKEY*|*API_KEY*|*_KEY)
                 warn "refusing to forward ${_k} (looks like a credential; env vars are echoed and visible in \`ps\`)"
@@ -2832,8 +2832,12 @@ pending_count=$(squeue -h -u "$USER" -t PENDING -o "%i" | wc -l)
 if [ "$running_count" -eq 0 ] && [ "$pending_count" -eq 0 ]; then
     printf "    (none)\n"
 else
-    squeue -u "$USER" -h -o '%i|%j|%T|%M|%l|%R' | while IFS='|' read -r jid name state etime tlimit nodes; do
-        printf "  ${BLD}%-8s${RST} %-16s %-9s %-13s %s\n" "$jid" "$name" "$state" "$etime/$tlimit" "$nodes"
+    squeue -u "$USER" -h -o '%i|%j|%T|%M|%l|%D|%b|%R' | while IFS='|' read -r jid name state etime tlimit nn_job gres nodes; do
+        # %b is GPUs PER NODE, e.g. "gres/gpu:4,gres/job" or "gres/gpu:h200:4".
+        gpn=$(printf '%s' "$gres" | sed -nE 's#.*gpu(:[A-Za-z][A-Za-z0-9_]*)?[:=]([0-9]+).*#\2#p')
+        case "$gpn" in ("") gpus="GPUs: ?";; (1) gpus="1 GPU";; (*) gpus="$gpn GPUs";; esac
+        [ "$nn_job" -gt 1 ] 2>/dev/null && gpus="$nn_job nodes x $gpus"
+        printf "  ${BLD}%-8s${RST} %-16s %-9s %-13s ${CYA}%s${RST}  %s\n" "$jid" "$name" "$state" "$etime/$tlimit" "$gpus" "$nodes"
         [ "$state" = RUNNING ] || continue
         # Enrich any vLLM SERVER job (vllm-<branch>, all agents), not build jobs.
         case "$name" in
@@ -2846,11 +2850,42 @@ else
             mode=$(grep -oE 'CUDAGraph Mode: +[^[:space:]]+' "$wl" 2>/dev/null | head -1 | awk '{print $NF}')
             if { [ -z "$mode" ] || [ "$mode" = NONE ]; } && grep -q '"cudagraph_mode": *"PIECEWISE"' "$wl" 2>/dev/null; then mode="PIECEWISE(cap)"; fi
             tag="${model:-?} [cg=${mode:-?}]"
+            # How the GPUs are used, from the serve command in the log: separate full
+            # copies (data parallel) or one model split across them (tensor/pipeline).
+            vcmd=$(grep -m1 -E '^ *vllm serve ' "$wl" 2>/dev/null)
+            vflag() { printf '%s\n' "$vcmd" | sed -nE "s/.*--$1[ =]([0-9]+).*/\\1/p"; }
+            if [ -n "$vcmd" ]; then
+                tpn=$(vflag tensor-parallel-size); ppn=$(vflag pipeline-parallel-size); dpn=$(vflag data-parallel-size)
+                per=$(( ${tpn:-1} * ${ppn:-1} )); dpn=${dpn:-1}
+                [ "$per" -eq 1 ] && where="1 GPU" || where="$per GPUs"
+                if [ "$dpn" -gt 1 ]; then layout="$dpn copies of the model, $where each"
+                elif [ "$per" -eq 1 ]; then layout="1 copy of the model on 1 GPU"
+                else layout="1 copy of the model split across $where"; fi
+                printf "           layout: %s\n" "$layout"
+            fi
             if [ -f "$L" ] && grep -qE 'Application startup complete|Uvicorn running on' "$L" 2>/dev/null; then
                 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://$head:${VPORT}/health" 2>/dev/null)
-                tp=$(grep -oE 'Avg generation throughput: [0-9.]+ tokens/s, Running: [0-9]+ reqs, Waiting: [0-9]+ reqs, GPU KV cache usage: [0-9.]+%' "$L" 2>/dev/null | tail -1)
+                # Load, from /metrics rather than the log: the log line's format changes
+                # between vLLM versions, and with several API servers vLLM does not log it.
+                # Speed is the token counter's growth between two samples ~2 s apart.
+                m1=$(curl -s --noproxy '*' --max-time 3 "http://$head:${VPORT}/metrics" 2>/dev/null); t1=$(date +%s%N)
+                sleep 2
+                m2=$(curl -s --noproxy '*' --max-time 3 "http://$head:${VPORT}/metrics" 2>/dev/null); t2=$(date +%s%N)
+                tp=""
+                if [ -n "$m1" ] && [ -n "$m2" ]; then
+                    tp=$( { printf '%s\n' "$m1" | sed 's/^/A /'; printf '%s\n' "$m2" | sed 's/^/B /'; } | awk -v ns="$((t2 - t1))" '
+                        $2 ~ /^vllm:generation_tokens_total([{]|$)/ { if ($1 == "A") a += $NF; else b += $NF }
+                        $1 == "B" && $2 ~ /^vllm:num_requests_running([{]|$)/ { r += $NF }
+                        $1 == "B" && $2 ~ /^vllm:num_requests_waiting([{]|$)/ { w += $NF }
+                        $1 == "B" && $2 ~ /^vllm:(kv|gpu)_cache_usage_perc([{]|$)/ { k += $NF; n++ }
+                        END {
+                            d = b - a; if (d < 0) d = 0
+                            printf "%.0f tok/s, %d running, %d waiting", d / (ns / 1e9), r, w
+                            if (n) printf ", KV cache %.0f%% full%s", 100 * k / n, (n > 1 ? " (average of " n " copies)" : "")
+                        }')
+                fi
                 printf "           ${GRN}SERVING${RST}  %s  http://%s:%s (health %s)\n" "$tag" "$head" "$VPORT" "$code"
-                [ -n "$tp" ] && printf "             %s\n" "${tp#Avg }"
+                [ -n "$tp" ] && printf "             %s\n" "$tp"
             elif [ -f "$L" ] && grep -qE 'illegal memory access|Traceback \(most recent call last\)|EngineDeadError|Engine core initialization failed|Fatal Python error' "$L" 2>/dev/null; then
                 printf "           ${RED}ERROR${RST}  %s  (engine failed; tail logs/vllm_server_%s.log)\n" "$tag" "$jid"
             elif [ -f "$L" ] && grep -qE 'Capturing cudagraph|Capturing CUDA graph' "$L" 2>/dev/null; then

@@ -458,6 +458,59 @@
       "status": "benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M",
       "perf": "233-258 tok/s single, 3,917 @64, 4,961 @128 with MTP (default); 7.53M-token pool (7.2x @1M)"
     },
+    "muse-glimmer-1.5-30b-1m": {
+      "aliases": [
+        "muse_glimmer",
+        "muse-glimmer",
+        "muse-glimmer-1.5",
+        "glimmer"
+      ],
+      "model": "meta-models/Muse-Glimmer-1.5-30B",
+      "nodes": 1,
+      "gpus": 1,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "env": {
+        "MAX_MODEL_LEN": "1048576"
+      },
+      "description": "Meta Muse Glimmer 1.5, 29.8B DENSE multimodal reasoning model at full precision (BF16, 55.5 GiB) on ONE GH200, full native 1M window, 256 sequences. Runs in the mistral5 container (prebuilt vLLM nightly c389fd6). Apache 2.0",
+      "family": "muse",
+      "version": "glimmer-1.5",
+      "params": "30b",
+      "quant": "BF16",
+      "ctx": "1m",
+      "status": "benchmarked 2026-12-29 (job 3483379), needle-verified at 925K",
+      "perf": "61 tok/s single, 3,053 @64, 5,167 @128, 6,702 @256 (stream interval 18); 2.23M-token pool (2.1x @1M)"
+    },
+    "muse-glimmer-1.5-30b-1m-x4": {
+      "aliases": [
+        "muse_glimmer_x4",
+        "muse-glimmer-x4",
+        "glimmer_x4"
+      ],
+      "model": "meta-models/Muse-Glimmer-1.5-30B",
+      "nodes": 1,
+      "gpus": 4,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "env": {
+        "MAX_MODEL_LEN": "1048576",
+        "MUSE_GLIMMER_INSTANCES": "4"
+      },
+      "description": "Meta Muse Glimmer 1.5, 29.8B DENSE multimodal reasoning model at full precision (BF16, 55.5 GiB): FOUR full copies, one per GPU, behind one port (vLLM data parallelism). For throughput; one request is no faster than on muse-glimmer-1.5-30b-1m",
+      "family": "muse",
+      "version": "glimmer-1.5",
+      "params": "30b",
+      "quant": "BF16",
+      "ctx": "1m",
+      "variant": "x4",
+      "status": "benchmarked 2026-12-29 (jobs 3483380, 3484886)",
+      "perf": "61 tok/s single, 12,824 @512, 18,090 @1024 with 1K replies; writes at ~26,000 tok/s once prompts are read; 4 x 2.23M-token pools"
+    },
     "glm-4.7-358b-32k": {
       "aliases": [
         "glm47",

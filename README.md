@@ -291,6 +291,8 @@ and `server start` prints it before submitting.
 | `laguna-s-2.1-118b-128k` | `lagunas21` | benchmarked 2026-08-18 |
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
 | `qwen-4-35b-1m` | `qwen4_35b` | benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M |
+| `muse-glimmer-1.5-30b-1m` | `muse_glimmer` | benchmarked 2026-12-29 (job 3483379), needle-verified at 925K |
+| `muse-glimmer-1.5-30b-1m-x4` | `muse_glimmer_x4` | benchmarked 2026-12-29 (jobs 3483380, 3484886) |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |
 | `kimi-k2.6-1t-128k-2n` | `kimi` | benchmarked 2026-06-20 (eager) |
 | `kimi-k2.7-code-1t-128k-2n` | `kimi27` | benchmarked 2026-06-20 (eager) |
@@ -325,6 +327,7 @@ actually spend.
 
 | preset | model | GPUs | peak aggregate | per GPU |
 |---|---|---:|---:|---:|
+| `muse_glimmer` | Muse Glimmer 1.5 30B BF16, 256 streams | 1 | 6,702 tok/s | **6,702** |
 | `mistral5_nano` | Mistral 5 Nano 95B-A7B MXFP4, 256 streams | 1 | 5,938 tok/s | **5,938** |
 | `qwen4_35b` | Qwen4 35B-A3B FP8, MTP, 128 streams | 1 | 4,961 tok/s | **4,961** |
 | `ornith_gh200` | 35B MoE FP8 | 1 | 4,621 tok/s | **4,621** |
@@ -853,6 +856,51 @@ Stable 1→64 (0 failures, no decode wedge — RayExecutorV2). Single-stream is 
 
 ### GLM-5.3 (`glm53` / `glm53_v27`) — not yet run
 No allocation spent. GLM-5.3's weights were still unpublished as of 2026-08-17 (announced 2026-08-14, open weights promised ~2 weeks out), so neither preset has been prefetched, built, or served. `glm53` is expected to match the GLM-5.2 row above exactly — it is the same base on the same container.
+
+### Muse Glimmer 1.5 30B (`muse_glimmer`, `muse_glimmer_x4`) — benchmarked 2026-12-29
+`meta-models/Muse-Glimmer-1.5-30B`, a 29.8B **dense** model at full precision (BF16, 55.7 GiB per
+copy), full 1M window, in the `mistral5` container. Two copies do not fit on one 96 GB card, so
+`muse_glimmer_x4` runs four full copies on four GPUs behind one port (vLLM data parallelism).
+
+Jobs 3483379 (1 GPU) and 3483380 (4 GPUs). `bench_sweep.py`, `max_tokens=512`, 1,167-token prompts,
+**0 failures and 0 preemptions**. Total tok/s:
+
+| streams | 1 | 4 | 16 | 64 | 128 | 256 | 512 | 1024 |
+|---|---|---|---|---|---|---|---|---|
+| 1 GPU | 61 | 230 | 887 | 3,053 | 5,167 | 2,281 | — | — |
+| 1 GPU, stream interval 18 | | | | | | **6,702** | — | — |
+| 4 GPUs | 61 | 237 | 884 | 3,155 | | 9,106 | 13,108 | **14,851** |
+
+A repeat on 4 GPUs gave 10,153 at 256 and 15,413 at 1,024.
+
+**Do not divide these rows to get the scaling.** They include reading the prompts. The 1-GPU 6,702 was
+measured on prompts already in its prefix cache; the 4-GPU runs read most of theirs fresh. Writing
+speed alone, with every slot busy and the interval at 18 (4 GPUs: job 3484886, 1,024 output tokens):
+
+| | requests active | writing speed |
+|---|---|---|
+| 1 GPU (not streaming, job 3483379) | 256 | 6,300-7,000 tok/s |
+| 4 GPUs | 1,024 | **25,200-27,300 tok/s** |
+
+So four copies write about four times as fast. Over a whole run at 1,024 streams, including ~17 s of
+prompt reading, that came to 14,697 tok/s with 512-token replies and 18,090 with 1,024-token ones. At
+512 tokens the interval made no difference on 4 GPUs (15,193 without streaming).
+
+**Streaming is expensive for this model.** Its parser re-reads the whole reply for every chunk, so the
+cost grows with the square of the reply length. At 256 streams on one GPU:
+
+| tokens per chunk | 1 | 5 | 18 | not streaming |
+|---|---|---|---|---|
+| total tok/s | 2,299 | 6,626 | 6,702 | 6,715 |
+
+Both presets therefore start with `--stream-interval 18`, about 300 ms at single-user speed. It counts
+**tokens**, not milliseconds. `STREAM_INTERVAL=N` sets it for any preset. A client can ask for a larger
+value with `"stream_interval": N` in the request, but not a smaller one.
+
+- Long prompts, one stream: first token after 14 s at 126,607 tokens and 95 s at 494,025, then about
+  55-60 tok/s.
+- Passcode found in prompts of 33,839, 205,503 and 924,529 tokens (the last took 263 s).
+- KV pool: about 2.23M tokens per copy.
 
 ### Qwen4 35B-A3B (`qwen4_35b`) — benchmarked 2026-12-27
 `Qwen/Qwen4-35B-A3B-FP8` on **one GH200**, full native 1M window, in the `mistral5` container (vLLM

@@ -190,6 +190,8 @@ and `server start` prints it before submitting.
 | `laguna-s-2.1-118b-128k` | `lagunas21` | benchmarked 2026-08-18 |
 | `qwen-3.8-27b-256k` | `qwen38` | benchmarked 2026-08-18 |
 | `qwen-4-35b-1m` | `qwen4_35b` | benchmarked 2026-12-27 (job 3466601), needle-verified at 1.04M |
+| `muse-glimmer-1.5-30b-1m` | `muse_glimmer` | benchmarked 2026-12-29 (job 3483379), needle-verified at 925K |
+| `muse-glimmer-1.5-30b-1m-x4` | `muse_glimmer_x4` | benchmarked 2026-12-29 (jobs 3483380, 3484886) |
 | `glm-4.7-358b-32k` | `glm47` | no current benchmark |
 | `kimi-k2.6-1t-128k-2n` | `kimi` | benchmarked 2026-06-20 (eager) |
 | `kimi-k2.7-code-1t-128k-2n` | `kimi27` | benchmarked 2026-06-20 (eager) |

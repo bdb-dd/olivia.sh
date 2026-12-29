@@ -214,6 +214,15 @@ QWEN4_INDEXER_KV_DTYPE="${QWEN4_INDEXER_KV_DTYPE:-fp8}"
 # 2,565 (job 3466601). Memory also runs out at ~143 sequences, because of the
 # linear-attention state each one keeps.
 QWEN4_MAX_NUM_SEQS="${QWEN4_MAX_NUM_SEQS:-128}"
+# --- Muse Glimmer 1.5 30B ----------------------------------------------------
+MUSE_GLIMMER_TOOL_PARSER="${MUSE_GLIMMER_TOOL_PARSER:-muse_glimmer}"
+MUSE_GLIMMER_REASONING_PARSER="${MUSE_GLIMMER_REASONING_PARSER:-muse_glimmer}"
+MUSE_GLIMMER_MAX_NUM_SEQS="${MUSE_GLIMMER_MAX_NUM_SEQS:-256}"      # per instance
+MUSE_GLIMMER_INSTANCES="${MUSE_GLIMMER_INSTANCES:-1}"              # one per GPU
+# Streaming: tokens per chunk sent to clients (vLLM --stream-interval), for ANY model.
+# Empty = vLLM's default of 1. It counts TOKENS, not milliseconds. A client can ask
+# for a larger value per request with "stream_interval", but not a smaller one.
+STREAM_INTERVAL="${STREAM_INTERVAL:-}"
 # ENABLE_AUTO_TOOL_CHOICE default is model-dependent and gets resolved after
 # GLM detection below: 1 for GLM MoE models (tool parser is always set),
 # 0 elsewhere. Users can still override explicitly.
@@ -666,6 +675,21 @@ if [[ "${MODEL,,}" == *"qwen4-"* ]]; then
     IS_QWEN4=1
 fi
 
+# Detect Muse Glimmer (meta-models/Muse-Glimmer-1.5-30B). From its config.json
+# (2026-12-29): MuseGlimmerForConditionalGeneration, 29.8B DENSE, BF16 (55.5 GiB),
+# native 1M ctx, 52 layers = 39 sliding-window (2,048) + 13 global, 2 KV heads.
+#
+# INSTANCES: the weights fill over half a 96 GB card, so a second copy does not fit
+# beside the first. MUSE_GLIMMER_INSTANCES=N runs N full copies on N GPUs (vLLM data
+# parallelism) behind one port, instead of splitting one copy across them.
+IS_MUSE_GLIMMER=0
+if [[ "${MODEL,,}" == *"muse-glimmer"* ]]; then
+    IS_MUSE_GLIMMER=1
+    if [[ "${MUSE_GLIMMER_INSTANCES}" -gt 1 ]]; then
+        TP_SIZE=1
+    fi
+fi
+
 # Kimi K2.6's fused MLA op (vllm.min_latency_fused_qkv_a_proj) has no fake/meta
 # dispatch, so vLLM's torch.compile/CUDAGraph path fails during profile_run on
 # this multi-node PP setup ("Multiple dispatch failed ... NotImplemented", from
@@ -740,7 +764,7 @@ fi
 # any OpenAI tool-using client (Claude Code via anthropic_proxy.py, etc.).
 # ``${VAR+x}`` distinguishes "user explicitly set (even to 0)" from "unset".
 if [[ -z "${ENABLE_AUTO_TOOL_CHOICE+x}" ]]; then
-    if [[ "${IS_GLM_MOE}" == "1" || "${IS_KIMI}" == "1" || "${IS_LAGUNA}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_DSV4}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" ]]; then
+    if [[ "${IS_GLM_MOE}" == "1" || "${IS_KIMI}" == "1" || "${IS_LAGUNA}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_DSV4}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" || "${IS_MUSE_GLIMMER}" == "1" ]]; then
         ENABLE_AUTO_TOOL_CHOICE=1
     else
         ENABLE_AUTO_TOOL_CHOICE=0
@@ -760,7 +784,7 @@ if [[ -z "${MAX_MODEL_LEN+x}" ]]; then
         # weights, not cache, are what is tight on 96 GB cards — but raising this
         # costs far less than on any other preset we run.
         MAX_MODEL_LEN=131072
-    elif [[ "${IS_QWEN4}" == "1" ]]; then
+    elif [[ "${IS_QWEN4}" == "1" || "${IS_MUSE_GLIMMER}" == "1" ]]; then
         # Native window is 1,048,576; the -1m preset raises this.
         MAX_MODEL_LEN=131072
     elif [[ "${IS_MISTRAL5}" == "1" ]]; then
@@ -828,7 +852,7 @@ echo "Configuration:"
 echo "  Container dir:    ${CONTAINER_DIR}"
 echo "  Model:            ${MODEL}"
 echo "  Tensor Parallel:  ${TP_SIZE}"
-if [[ ( "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" ) && "${GPU_MEM_UTIL_EXPLICIT}" == "0" ]]; then
+if [[ ( "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" || "${IS_MUSE_GLIMMER}" == "1" ) && "${GPU_MEM_UTIL_EXPLICIT}" == "0" ]]; then
     echo "  GPU Memory:       <sized by vLLM from measured memory>"
 else
     echo "  GPU Memory:       ${GPU_MEM_UTIL}"
@@ -1085,6 +1109,17 @@ if [[ "${IS_QWEN4}" == "1" ]]; then
     # The model is trained for an NVFP4 KV cache, and the recipe uses it on Hopper
     # too. This is the CACHE only: NVFP4 *weights* are still Blackwell-only here.
     KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-nvfp4}"
+fi
+
+# Muse Glimmer: 55 GiB per instance off Lustre plus graph capture; vLLM's default
+# readiness timeout is 600 s.
+if [[ "${IS_MUSE_GLIMMER}" == "1" ]]; then
+    export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-3600}"
+    # Its parser re-reads the whole reply for every chunk, so the cost of streaming
+    # grows with the square of the reply length. With 256 users on one GPU (job
+    # 3483379), generation fell to 1,450 tok/s; with streaming off it held 6,300+.
+    # 18 tokens is about 300 ms at the 61 tok/s a single user gets.
+    STREAM_INTERVAL="${STREAM_INTERVAL:-18}"
 fi
 
 # DeepSeek-V4.1-Flash runtime profile — and THE reason this preset exists on
@@ -1354,7 +1389,7 @@ fi
 # from whatever is installed — if nothing works, the error will tell us what
 # to install.
 if [[ -z "${VLLM_ATTENTION_BACKEND}" ]]; then
-    if [[ "${IS_GLM5}" == "1" || "${IS_KIMI}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_BOREALIS}" == "1" || "${IS_DSV4}" == "1" || "${IS_GLM53_FLASH}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" ]]; then
+    if [[ "${IS_GLM5}" == "1" || "${IS_KIMI}" == "1" || "${IS_ORNITH}" == "1" || "${IS_QWEN38}" == "1" || "${IS_BOREALIS}" == "1" || "${IS_DSV4}" == "1" || "${IS_GLM53_FLASH}" == "1" || "${IS_DSV41}" == "1" || "${IS_MISTRAL5}" == "1" || "${IS_QWEN4}" == "1" || "${IS_MUSE_GLIMMER}" == "1" ]]; then
         # Don't force FLASH_ATTN — these need vLLM to auto-select a special backend:
         #   GLM-5.3-Flash HYBRID *and* sparse-MLA in one model: 34 KDA linear-attn
         #     layers (need a GDN kernel + recurrent state) interleaved with 11 NoPE
@@ -1866,11 +1901,11 @@ fi
 # Build vLLM command
 # -----------------------------------------------------------------------------
 
-# The vLLM build that serves Mistral 5 and Qwen4 sizes the KV cache from memory measured AFTER warmup and graph
+# The vLLM build that serves Mistral 5, Qwen4 and Muse Glimmer sizes the KV cache from memory measured AFTER warmup and graph
 # capture, and asks for this flag to stay unset; passing 0.90 only shrinks the
 # pool. An explicit GPU_MEM_UTIL still wins.
 _MEM_UTIL_ARGS=()
-if [[ ( "${IS_MISTRAL5}" != "1" && "${IS_QWEN4}" != "1" ) || "${GPU_MEM_UTIL_EXPLICIT}" == "1" ]]; then
+if [[ ( "${IS_MISTRAL5}" != "1" && "${IS_QWEN4}" != "1" && "${IS_MUSE_GLIMMER}" != "1" ) || "${GPU_MEM_UTIL_EXPLICIT}" == "1" ]]; then
     _MEM_UTIL_ARGS+=("--gpu-memory-utilization" "${GPU_MEM_UTIL}")
 fi
 
@@ -1963,6 +1998,10 @@ fi
 # Optional: Enable chunked prefill for long contexts
 if [[ "${ENABLE_CHUNKED_PREFILL:-1}" == "1" ]]; then
     VLLM_ARGS+=("--enable-chunked-prefill")
+fi
+
+if [[ -n "${STREAM_INTERVAL}" ]]; then
+    VLLM_ARGS+=("--stream-interval" "${STREAM_INTERVAL}")
 fi
 
 # Speculative decoding (method depends on model)
@@ -2162,6 +2201,18 @@ if [[ "${IS_QWEN4}" == "1" ]]; then
     VLLM_ARGS+=("--trust-remote-code" "--enable-prefix-caching")
     [[ -n "${QWEN4_INDEXER_KV_DTYPE}" ]] && VLLM_ARGS+=("--attention-config.indexer_kv_dtype" "${QWEN4_INDEXER_KV_DTYPE}")
     VLLM_ARGS+=("--max-num-seqs" "${QWEN4_MAX_NUM_SEQS}")
+fi
+
+# Muse Glimmer serve arguments (vLLM recipe).
+if [[ "${IS_MUSE_GLIMMER}" == "1" ]]; then
+    [[ -n "${MUSE_GLIMMER_TOOL_PARSER}" ]] && VLLM_ARGS+=("--tool-call-parser" "${MUSE_GLIMMER_TOOL_PARSER}")
+    [[ -n "${MUSE_GLIMMER_REASONING_PARSER}" ]] && VLLM_ARGS+=("--reasoning-parser" "${MUSE_GLIMMER_REASONING_PARSER}")
+    [[ "${ENABLE_AUTO_TOOL_CHOICE}" == "1" ]] && VLLM_ARGS+=("--enable-auto-tool-choice")
+    [[ -n "${SERVED_MODEL_NAME}" ]] && VLLM_ARGS+=("--served-model-name" "${SERVED_MODEL_NAME}")
+    VLLM_ARGS+=("--enable-prefix-caching" "--max-num-seqs" "${MUSE_GLIMMER_MAX_NUM_SEQS}")
+    if [[ "${MUSE_GLIMMER_INSTANCES}" -gt 1 ]]; then
+        VLLM_ARGS+=("--data-parallel-size" "${MUSE_GLIMMER_INSTANCES}")
+    fi
 fi
 
 # DeepSeek-V4-Flash serve arguments.

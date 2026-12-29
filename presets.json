@@ -710,6 +710,116 @@
       "status": "benchmarked 2026-11-12 (jobs 2853361, 2853381, 2853393)",
       "perf": "249.5 tok/s single, 3,826 @64 with MTP (default); 2.04M-token pool (7.8x @256K)"
     },
+    "mistral-5-nano-95b-128k": {
+      "aliases": [
+        "mistral5_nano",
+        "mistral5-nano",
+        "mistral-5-nano",
+        "nemochonk-nano"
+      ],
+      "model": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "nodes": 1,
+      "gpus": 1,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "env": {
+        "ENABLE_SPECULATIVE": "0",
+        "MISTRAL5_MAX_NUM_SEQS": "256"
+      },
+      "description": "Mistral 5 Nano (NemoChonk preview) 95B/6.7B-active multimodal reasoning MoE on ONE GH200 (TP=1). Hybrid: 32 linear-attention + 8 sparse-MQA layers, 512 MXFP4 experts (~59 GiB), native 1M ctx. Tuned for concurrency: 256 sequences, MTP OFF (with MTP on, 256 streams fell from 5,850 to 2,768 tok/s). Prebuilt vLLM nightly c389fd6. Upstream verified it on H200 (same sm_90 kernels, larger card). Licence restricts model-as-a-service and >$1B-revenue use",
+      "family": "mistral",
+      "version": "5-nano",
+      "params": "95b",
+      "active": "7b",
+      "quant": "MXFP4 experts + MXFP8",
+      "ctx": "128k",
+      "status": "benchmarked 2026-12-24 (job 3420550)",
+      "perf": "185 tok/s single, 2,452 @32, 4,782 @128, 5,938 @256; 5.83M-token pool (44x @128K)"
+    },
+    "mistral-5-nano-95b-1m": {
+      "aliases": [
+        "mistral5_nano_1m",
+        "mistral5-nano-1m",
+        "mistral-5-nano-1m",
+        "nemochonk-nano-1m"
+      ],
+      "model": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "nodes": 1,
+      "gpus": 1,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "env": {
+        "MAX_MODEL_LEN": "1048576",
+        "MISTRAL5_MAX_NUM_SEQS": "32"
+      },
+      "description": "Mistral 5 Nano with the full native 1,048,576 window (no YaRN) on ONE GH200. Needle-verified at 1,028,602 tokens (job 3409188). Capped at 32 sequences: vLLM's default cap failed to start at 1M on another 96 GB card. For more than 32 streams use mistral-5-nano-95b-128k",
+      "family": "mistral",
+      "version": "5-nano",
+      "params": "95b",
+      "active": "7b",
+      "quant": "MXFP4 experts + MXFP8",
+      "ctx": "1m",
+      "status": "benchmarked 2026-12-23 (job 3409188), needle-verified at 1.03M",
+      "perf": "198 tok/s @1K, 185 @128K, 153 @256K, 134 @900K; 1,600 @32; 4.99M-token pool (4.76x @1M)"
+    },
+    "mistral-5-flash-422b-128k": {
+      "aliases": [
+        "mistral5_flash",
+        "mistral5-flash",
+        "mistral-5-flash",
+        "nemochonk-flash",
+        "mistral5",
+        "mistral-5"
+      ],
+      "model": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+      "nodes": 1,
+      "gpus": 4,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "description": "Mistral 5 Flash (NemoChonk preview) 422B/24B-active multimodal reasoning MoE on one 4-GPU node (TP=4). Hybrid: 40 linear-attention + 12 sparse-MQA layers, 512 MXFP4 experts (~241 GiB, ~60 GiB per card), native 1M ctx, MTP x3 ON. Prebuilt vLLM nightly c389fd6. Upstream verified it on 4x H200; nobody has published a 96 GB-card result. Licence restricts model-as-a-service and >$1B-revenue use",
+      "family": "mistral",
+      "version": "5-flash",
+      "params": "422b",
+      "active": "24b",
+      "quant": "MXFP4 experts + BF16",
+      "ctx": "128k",
+      "status": "not yet run",
+      "perf": "—"
+    },
+    "mistral-5-flash-422b-1m": {
+      "aliases": [
+        "mistral5_flash_1m",
+        "mistral5-flash-1m",
+        "mistral-5-flash-1m",
+        "nemochonk-flash-1m"
+      ],
+      "model": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+      "nodes": 1,
+      "gpus": 4,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "env": {
+        "MAX_MODEL_LEN": "1048576",
+        "MISTRAL5_MAX_NUM_SEQS": "16"
+      },
+      "description": "Mistral 5 Flash with the full native 1,048,576 window (no YaRN) on one node. MAY NOT FIT: one full-length request needs ~8.4 GiB of KV per card, and the room left on 96 GB cards is unmeasured. Capped at 16 sequences. If startup reports no memory for cache blocks, add CPU_OFFLOAD_GB=8 CPU_OFFLOAD_PARAMS=experts",
+      "family": "mistral",
+      "version": "5-flash",
+      "params": "422b",
+      "active": "24b",
+      "quant": "MXFP4 experts + BF16",
+      "ctx": "1m",
+      "status": "not yet run - may not fit on 96 GB cards",
+      "perf": "—"
+    },
     "devstral-2-123b-32k": {
       "aliases": [
         "devstral",

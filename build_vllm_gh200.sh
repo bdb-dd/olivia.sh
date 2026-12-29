@@ -91,6 +91,11 @@ show_presets() {
     echo "               was in no public release. Builds to index 2 so it coexists"
     echo "               with the source build. Use only if v0.32.0 regresses."
     echo ""
+    echo "  mistral5   - Mistral 5 'NemoChonk' previews: Nano 95B-A7B + Flash 422B-A24B"
+    echo "               PREBUILT arm64 vLLM nightly, pinned to commit c389fd6 (support"
+    echo "               is merged upstream but in no release yet). One container, both"
+    echo "               sizes: Nano ~59GiB on 1x GH200, Flash ~241GiB on 4x GH200."
+    echo ""
     echo "  gemma4     - Gemma 4 (31B dense, multimodal text+image)"
     echo "               vLLM: v0.19.0, transformers>=5.5.0"
     echo "               ~20GiB @ AWQ, fits 1-2x GH200 (FP8 has known bugs)"
@@ -167,6 +172,10 @@ apply_preset() {
     # `glm5_next` lands in 0.29.0, and until then vLLM ships it only as the
     # prebuilt image. Resolved into PREBUILT_IMAGE below.
     PRESET_PREBUILT_IMAGE=""
+
+    # Architecture Phase 4 requires a prebuilt image to have registered (we did
+    # not build it, so check the one thing it was chosen for).
+    PRESET_PREBUILT_ARCH="Glm5NextForConditionalGeneration"
 
     # Default: no preset-specific build index (falls back to 1). A preset that
     # deliberately builds ALONGSIDE another one — same MODEL_ID, different
@@ -357,6 +366,32 @@ apply_preset() {
             PRESET_VLLM_VERSION="prebuilt:glm53-flash"
             PRESET_TRANSFORMERS="(prebuilt)"
             PRESET_NOTES="FALLBACK: GLM-5.3-Flash from the PREBUILT arm64 image vllm/vllm-openai:glm53-flash, container index 2. Superseded by the v0.32.0 source build (glm53flash) now that glm5_next is upstream; kept only as an escape hatch."
+            ;;
+        mistral5*|Mistral5*|mistral-5*|Mistral-5*|nemochonk*|NemoChonk*)
+            # Mistral 5 "NemoChonk" previews (2026-12-17): Nano 95B-A7B and Flash
+            # 422B-A24B. Same arch (Mistral5ForConditionalGeneration), so one
+            # container serves both.
+            #
+            # WHY PREBUILT: support merged upstream on 2026-12-18 (PR#75326) but is
+            # in no release (newest is v0.35.0, 2026-12-08; the recipe says 0.37.0).
+            # The nightly image already has the matching torch 2.14, FlashInfer and
+            # Humming (the MXFP4 expert kernels on Hopper). Move to a source build
+            # once a release carries it, as glm53flash did.
+            #
+            # WHY THIS COMMIT: c389fd6 (2026-12-23) includes PR#75718, the MTP
+            # draft-layer fix merged 2026-12-22. Do not pin anything older, and do
+            # not use the bare `nightly` tag, which moves daily. Mistral's own vLLM
+            # fork (linked from the model card) predates that fix.
+            #
+            # Docker Hub may prune old nightly tags. If the pull 404s, pass a newer
+            # one: PREBUILT_IMAGE=docker://vllm/vllm-openai:nightly-<sha>
+            MODEL_ID="mistral5"
+            PRESET_PREBUILT_IMAGE="docker://vllm/vllm-openai:nightly-c389fd6fa035d0f650b1ceb9e653d3a9dcbd1247"
+            PRESET_PREBUILT_ARCH="Mistral5ForConditionalGeneration"
+            # Informational only — nothing is built.
+            PRESET_VLLM_VERSION="prebuilt:nightly-c389fd6"
+            PRESET_TRANSFORMERS="(prebuilt)"
+            PRESET_NOTES="Mistral 5 Nano 95B-A7B + Flash 422B-A24B (NemoChonk previews) from the PREBUILT arm64 vLLM nightly c389fd6. One container serves both sizes."
             ;;
         gemma4|Gemma4|gemma-4|Gemma-4)
             MODEL_ID="gemma4"
@@ -561,6 +596,8 @@ PREBUILT_IMAGE="${PREBUILT_IMAGE:-${PRESET_PREBUILT_IMAGE:-}}"
 # Singularity and Apptainer since the cluster has been either at times.
 export SINGULARITYENV_OLIVIA_PREBUILT="${PREBUILT_IMAGE:+1}"
 export APPTAINERENV_OLIVIA_PREBUILT="${PREBUILT_IMAGE:+1}"
+export SINGULARITYENV_OLIVIA_PREBUILT_ARCH="${PRESET_PREBUILT_ARCH}"
+export APPTAINERENV_OLIVIA_PREBUILT_ARCH="${PRESET_PREBUILT_ARCH}"
 
 if [[ -n "${PREBUILT_IMAGE}" ]]; then
     NGC_IMAGE="${NGC_IMAGE:-${PREBUILT_IMAGE}}"
@@ -2188,24 +2225,33 @@ except Exception as e:
     print(f"torch.compile: ⚠ {e}")
 
 # A prebuilt image is opaque — we did not choose what went into it — so verify
-# the two things that actually decide whether it can serve GLM-5.3-Flash on a
+# the things that actually decide whether it can serve the preset's model on a
 # GH200, rather than trusting the tag:
-#   1. `Glm5NextForConditionalGeneration` is registered. That is the whole reason
-#      we use the image: the arch is absent from the public repo until 0.29.0.
+#   1. The preset's architecture (PRESET_PREBUILT_ARCH) is registered. That is the
+#      whole reason we use a prebuilt image.
 #   2. FlashInfer >= 0.6.18. vLLM's own recipe troubleshooting says a
 #      "Sparse-MLA initialization error" means the image predates that, and NoPE
-#      sparse MLA is 11 of this model's 45 layers.
+#      sparse MLA is 11 of GLM-5.3-Flash's 45 layers.
+#   3. Mistral 5 only: DeepGEMM is usable. Its sparse-attention indexer scores
+#      with DeepGEMM kernels, which are JIT-compiled and so need nvcc in the image.
 if PREBUILT:
     print("\n--- Prebuilt image checks ---")
     try:
         from vllm.model_executor.models.registry import ModelRegistry
         archs = set(ModelRegistry.get_supported_archs())
-        for arch in ("Glm5NextForConditionalGeneration",):
+        want_arch = os.environ.get("OLIVIA_PREBUILT_ARCH", "")
+        for arch in filter(None, (want_arch,)):
             if arch in archs:
                 print(f"{arch}: ✓ registered")
             else:
-                print(f"{arch}: ✗ FATAL — NOT registered; this image cannot serve GLM-5.3-Flash")
+                print(f"{arch}: ✗ FATAL — NOT registered; this image cannot serve the preset's model")
                 sys.exit(1)
+        if want_arch.startswith("Mistral5"):
+            from vllm.utils.deep_gemm import is_deep_gemm_supported
+            if is_deep_gemm_supported():
+                print("DeepGEMM: ✓ usable (Mistral 5 sparse-attention indexer)")
+            else:
+                print("DeepGEMM: ⚠ NOT usable — Mistral 5's indexer needs it; expect a serve failure")
     except SystemExit:
         raise
     except Exception as e:

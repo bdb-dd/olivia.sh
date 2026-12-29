@@ -55,6 +55,14 @@ def main():
     ap.add_argument("--targets", default="32768,200000")
     ap.add_argument("--chars-per-token", type=float, default=5.48)
     ap.add_argument("--timeout", type=float, default=3600)
+    # Mistral tokenizers reject any chat_template_kwargs with HTTP 400, and Mistral 5
+    # cannot stop thinking, so it also needs room to finish before it answers:
+    #   --chat-template-kwargs '' --reasoning-effort low --max-tokens 2048
+    ap.add_argument("--chat-template-kwargs", default='{"enable_thinking": false}',
+                    help="JSON dict sent with each request; '' sends none")
+    ap.add_argument("--reasoning-effort", default="",
+                    help="reasoning_effort to send (default: not sent)")
+    ap.add_argument("--max-tokens", type=int, default=64)
     a = ap.parse_args()
     print("target_tokens,prompt_tokens,found,seconds,answer")
     for t in [int(x) for x in a.targets.split(",")]:
@@ -62,10 +70,13 @@ def main():
         body = {
             "model": a.model,
             "messages": [{"role": "user", "content": build(t, a.chars_per_token, code)}],
-            "max_tokens": 64,
+            "max_tokens": a.max_tokens,
             "temperature": 0,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
+        if a.chat_template_kwargs:
+            body["chat_template_kwargs"] = json.loads(a.chat_template_kwargs)
+        if a.reasoning_effort:
+            body["reasoning_effort"] = a.reasoning_effort
         req = urllib.request.Request(
             a.url.rstrip("/") + "/v1/chat/completions",
             data=json.dumps(body).encode(),

@@ -358,6 +358,31 @@
       "status": "benchmarked 2026-11-06 (job 2731404)",
       "perf": "132 tok/s single @131K (DSpark); aggregate @16 -47%"
     },
+    "deepseek-4.1-flash-748b-128k-1214": {
+      "aliases": [
+        "dsv41_1214",
+        "dsv41-1214",
+        "deepseek-v4.1-flash-1214",
+        "v41flash-1214"
+      ],
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "nodes": 1,
+      "gpus": 4,
+      "pp": 1,
+      "container_prefix": "mistral5",
+      "index": 1,
+      "storage": "work",
+      "description": "DeepSeek-V4.1-Flash-1214 (2026-12-12), the updated weights of the 1017 build behind deepseek-4.1-flash-748b-128k: identical config.json and tensor names, so the same tuned settings apply (Engram tables in Grace memory, fp8 KV, FLASHMLA_SPARSE_DSV41). Uses the mistral5 container (prebuilt vLLM nightly c389fd6), because the glm53flash container was emptied by the /cluster/work purge. MIT",
+      "family": "deepseek",
+      "version": "4.1-flash",
+      "params": "748b",
+      "active": "8b prompt / 16b output",
+      "quant": "FP8 + fp4 experts",
+      "ctx": "128k",
+      "status": "benchmarked 2026-12-26 (job 3442629)",
+      "perf": "150 tok/s single, 2,534 @32, 4,004 @64, 5,304 @128; ~155 at 71K context (excluding prompt reading); 1.13M-token pool (8.6x @128K)",
+      "variant": "1214"
+    },
     "laguna-s-2.1-118b-128k": {
       "aliases": [
         "lagunas21",

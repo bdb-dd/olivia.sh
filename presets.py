@@ -116,6 +116,7 @@ class Preset:
     index: int = 1
     port: int = 8000
     storage: str = "projects"  # HF-cache tier: "projects" (persistent) or "work" (at-risk)
+    engine: str = "vllm"       # "vllm" (default) or "llamacpp"
     description: str = ""
     # Server env defaults baked into a preset VARIANT (e.g. a 1M-context or a
     # low-latency shape of the same weights). olivia.sh exports each one only if
@@ -134,7 +135,8 @@ class Preset:
 
     def container_name(self, index: Optional[int] = None) -> str:
         idx = self.index if index is None else index
-        return f"vllm-{self.container_prefix}-{idx}-sandbox"
+        prefix_kind = "llamacpp" if self.engine == "llamacpp" else "vllm"
+        return f"{prefix_kind}-{self.container_prefix}-{idx}-sandbox"
 
     def route_keys(self) -> list:
         """All strings that should route a request to this preset (lower-cased)."""
@@ -165,6 +167,7 @@ class Registry:
                 index=int(spec.get("index", self.defaults.get("index", 1))),
                 port=int(spec.get("port", self.defaults.get("port", 8000))),
                 storage=spec.get("storage", self.defaults.get("storage", "projects")),
+                engine=spec.get("engine", self.defaults.get("engine", "vllm")),
                 description=spec.get("description", ""),
                 env=_validated_env(canonical, spec.get("env", {})),
                 card={k: spec[k] for k in CARD_FIELDS if k in spec},
@@ -257,6 +260,7 @@ def _field_value(p: Preset, fname: str) -> str:
         "index": p.index,
         "port": p.port,
         "storage": p.storage,
+        "engine": p.engine,
         "description": p.description,
         "canonical": p.canonical,
         "container": p.container_name(),
@@ -278,6 +282,7 @@ def _cmd_shellvars(p: Preset) -> str:
         f"PRESET_PREFIX={q(p.container_prefix)}",
         f"PRESET_INDEX={q(p.index)}",
         f"PRESET_PORT={q(p.port)}",
+        f"PRESET_ENGINE={q(p.engine)}",
         f"PRESET_CONTAINER={q(p.container_name())}",
         f"PRESET_KNOWN={q('1' if p.known else '0')}",
     ]
@@ -297,6 +302,7 @@ def _cmd_card(p: Preset) -> str:
         ("Quantization", c.get("quant", "—")),
         ("Context", c.get("ctx", "—")),
         ("Shape", shape),
+        ("Engine", p.engine),
         ("Container", p.container_name()),
         ("Weights tier", p.storage),
         ("Status", c.get("status", "—")),

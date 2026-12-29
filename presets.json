@@ -34,7 +34,8 @@
     "pp": 1,
     "index": 1,
     "port": 8000,
-    "storage": "projects"
+    "storage": "projects",
+    "engine": "vllm"
   },
   "presets": {
     "glm-5.1-744b-128k-2n": {
@@ -964,6 +965,34 @@
       "node_suffix": true,
       "status": "experimental (local MTP-grafted checkpoint)",
       "perf": "see glm-5.2-744b-128k-1n"
+    },
+    "loyal-puli-1.5-30b-128k-ptq1g": {
+      "aliases": [
+        "puli",
+        "puli15",
+        "puli-1.5",
+        "loyal-puli",
+        "loyal-puli-1.5",
+        "puli-ptq1g"
+      ],
+      "model": "OmarAlaaeldein/Loyal-Puli-1.5-30B-PTQ1G-GGUF",
+      "served_model_name": "loyal-puli-1.5-30b",
+      "engine": "llamacpp",
+      "nodes": 1,
+      "gpus": 1,
+      "pp": 1,
+      "container_prefix": "prism",
+      "index": 1,
+      "storage": "projects",
+      "description": "Loyal Puli 1.5 30B (ternary compression of Meta Muse Glimmer 1.5 30B) in lossless PTQ1_G format (7.6 GB, ~7.24 GiB VRAM) served via PrismML-Eng/llama.cpp (llama-server, PR #556 CUDA Hopper SM90 kernels) on ONE GH200 GPU at 131K context. Supports co-locating E=1..8 server processes on 1 GPU (NUM_ENDPOINTS, CONCURRENCY_PER_ENDPOINT, ENABLE_MPS) with SWA checkpoints (-ctxcp 32) and unified q8_0 KV (~0.90 GiB per 131K slot) for multi-turn warm-prefix agentic decode. LICENSE (NAL v1.0 Section 11): prohibits use with Anthropic products including Claude and Claude Code; attribution required (Powered by Loyal Puli 1.5 by Loyal).",
+      "family": "loyal-puli",
+      "version": "1.5",
+      "params": "30b",
+      "quant": "PTQ1_G ternary (1.8125 bpw)",
+      "ctx": "128k",
+      "variant": "ptq1g",
+      "status": "not yet run",
+      "perf": "—"
     }
   }
 }

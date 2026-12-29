@@ -49,6 +49,9 @@ REMOTE_CONTAINER_DIR="${REMOTE_CONTAINER_DIR:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_SERVER_SCRIPT="${SCRIPT_DIR}/run_vllm_server.sh"
 LOCAL_BUILD_SCRIPT="${SCRIPT_DIR}/build_vllm_gh200.sh"
+LOCAL_LLAMACPP_BUILD_SCRIPT="${SCRIPT_DIR}/build_llamacpp_gh200.sh"
+LOCAL_LLAMACPP_SERVER_SCRIPT="${SCRIPT_DIR}/run_llamacpp_server.sh"
+LOCAL_LLAMACPP_PROXY_SCRIPT="${SCRIPT_DIR}/llamacpp_sticky_proxy.py"
 LOCAL_PATCHES_DIR="${SCRIPT_DIR}/patches"
 # Chat-template override for GLM-5.1 (see run_vllm_server.sh for why).
 LOCAL_GLM51_CHAT_TEMPLATE="${SCRIPT_DIR}/templates/glm51_chat_template.jinja"
@@ -584,7 +587,7 @@ list_containers() {
     info "Available containers in ${REMOTE_CONTAINER_DIR}:"
     echo ""
     ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
-        "ls -1d ${REMOTE_CONTAINER_DIR}/vllm-*-sandbox 2>/dev/null | xargs -I{} basename {}" 2>/dev/null || true
+        "ls -1d ${REMOTE_CONTAINER_DIR}/vllm-*-sandbox ${REMOTE_CONTAINER_DIR}/llamacpp-*-sandbox 2>/dev/null | xargs -I{} basename {}" 2>/dev/null || true
     echo ""
 }
 
@@ -597,13 +600,13 @@ cmd_build_logs() {
     # that), so build logs queries by name directly instead.
     local job_info
     job_info=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
-        "squeue -u \$USER -h -o '%i %T %R' --name=build-vllm-gh200 2>/dev/null | head -n1") || true
+        "squeue -u \$USER -h -o '%i %j %T %R' --name=build-vllm-gh200,build-llamacpp-gh200 2>/dev/null | head -n1") || true
 
     if [[ -z "$job_info" ]]; then
         error "No build job in the queue"
         local latest_log
         latest_log=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
-            "ls -t ${REMOTE_CONTAINER_DIR}/build_vllm_*.log 2>/dev/null | head -n1") || true
+            "ls -t ${REMOTE_CONTAINER_DIR}/build_vllm_*.log ${REMOTE_CONTAINER_DIR}/build_llamacpp_*.log 2>/dev/null | head -n1") || true
         if [[ -n "$latest_log" ]]; then
             echo "    Most recent build log: ${latest_log}" >&2
             echo "    View with: ssh ${REMOTE_HOST} 'tail ${latest_log}'" >&2
@@ -611,12 +614,15 @@ cmd_build_logs() {
         exit 1
     fi
 
-    local job_id job_state job_reason
+    local job_id job_name job_state job_reason
     job_id=$(echo "$job_info" | awk '{print $1}')
-    job_state=$(echo "$job_info" | awk '{print $2}')
+    job_name=$(echo "$job_info" | awk '{print $2}')
+    job_state=$(echo "$job_info" | awk '{print $3}')
     # Reason is the remaining field(s), e.g. "(Resources)" / "(Priority)".
-    job_reason=$(echo "$job_info" | awk '{$1=""; $2=""; sub(/^ +/, ""); print}')
-    local log_file="${REMOTE_CONTAINER_DIR}/build_vllm_${job_id}.log"
+    job_reason=$(echo "$job_info" | awk '{$1=""; $2=""; $3=""; sub(/^ +/, ""); print}')
+    local log_prefix="build_vllm"
+    [[ "$job_name" == "build-llamacpp-gh200" ]] && log_prefix="build_llamacpp"
+    local log_file="${REMOTE_CONTAINER_DIR}/${log_prefix}_${job_id}.log"
 
     # If the job hasn't started, say so and wait for it to start (like the
     # server-watch PENDING phase). Ctrl+C stops watching; the build stays queued.
@@ -654,7 +660,7 @@ cmd_build_logs() {
 cmd_build_cancel() {
     ensure_master_connection || exit 1
 
-    info "Looking for build-vllm-gh200 jobs..."
+    info "Looking for build jobs (build-vllm-gh200, build-llamacpp-gh200)..."
 
     # List all build jobs regardless of state (PENDING, RUNNING, CONFIGURING, ...).
     # cancel_job's find_job_id helper matches on RUNNING only and returns just
@@ -663,13 +669,13 @@ cmd_build_cancel() {
     # have stacked several.
     local squeue_output
     if ! squeue_output=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
-        "squeue -u \$USER -h -o '%i %j %T %R' --name=build-vllm-gh200" 2>/dev/null); then
+        "squeue -u \$USER -h -o '%i %j %T %R' --name=build-vllm-gh200,build-llamacpp-gh200" 2>/dev/null); then
         error "Failed to query SLURM queue"
         return 1
     fi
 
     if [[ -z "$squeue_output" ]]; then
-        warn "No build-vllm-gh200 jobs found"
+        warn "No build jobs found"
         return 0
     fi
 
@@ -798,6 +804,11 @@ cmd_build() {
                 echo "             One container for both. Serve Nano on 1x GH200, Flash on"
                 echo "             one 4-GPU node; each has a 128k and a 1m preset."
                 echo ""
+                echo "  puli       Loyal Puli 1.5 30B (PTQ1_G ternary, 7.6 GB) on PrismML llama.cpp"
+                echo "             CUDA 12.8 arm64 + Hopper SM90, PR #556 (e636062); ~10 min build."
+                echo "             Builds llamacpp-prism-1-sandbox for 1x GH200 multi-endpoint"
+                echo "             serving at 131K context. NAL v1.0 (no Anthropic/Claude Code)."
+                echo ""
                 echo "  devstral   Devstral/Mistral models"
                 echo "             vLLM: main, transformers>=4.45.0"
                 echo ""
@@ -900,6 +911,73 @@ cmd_build() {
     fi
 
     ensure_master_connection || exit 1
+
+    # Check if this preset targets PrismML llama.cpp instead of vLLM
+    local preset_engine
+    preset_engine=$(preset_field "$model_id" engine 2>/dev/null || echo "vllm")
+    if [[ "$preset_engine" == "llamacpp" || "${model_id,,}" == "prism" ]]; then
+        if $do_deploy; then
+            if [[ ! -f "${LOCAL_LLAMACPP_BUILD_SCRIPT}" ]]; then
+                error "Build script not found: ${LOCAL_LLAMACPP_BUILD_SCRIPT}"
+                exit 1
+            fi
+            info "Uploading build_llamacpp_gh200.sh to ${REMOTE_HOST}:${DEPLOY_DIR}/"
+            ssh_run "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p ${DEPLOY_DIR}" || exit 1
+            scp_run "${LOCAL_LLAMACPP_BUILD_SCRIPT}" \
+                "${REMOTE_USER}@${REMOTE_HOST}:${DEPLOY_DIR}/build_llamacpp_gh200.sh" || exit 1
+            success "llama.cpp build script deployed"
+            echo ""
+        fi
+
+        if [[ -z "$build_index" ]]; then
+            build_index=$(get_preset_default_index "$model_id")
+        fi
+
+        local env_vars="CONTAINER_DIR=${REMOTE_CONTAINER_DIR} MODEL_ID=${model_id}"
+        [[ -n "$build_index" ]] && env_vars="${env_vars} BUILD_INDEX=${build_index}"
+        [[ -n "$create_sif" ]] && env_vars="${env_vars} CREATE_SIF=${create_sif}"
+        [[ -n "$force_overwrite" ]] && env_vars="${env_vars} OVERWRITE=${force_overwrite}"
+        [[ -n "${LLAMACPP_REF:-}" ]] && env_vars="${env_vars} LLAMACPP_REF=${LLAMACPP_REF}"
+        [[ -n "${CUDA_IMAGE:-}" ]] && env_vars="${env_vars} CUDA_IMAGE=${CUDA_IMAGE}"
+        [[ -n "${CUDA_ARCH:-}" ]] && env_vars="${env_vars} CUDA_ARCH=${CUDA_ARCH}"
+        [[ -n "${SKIP_GPU_TESTS:-}" ]] && env_vars="${env_vars} SKIP_GPU_TESTS=${SKIP_GPU_TESTS}"
+        [[ -n "${BUILD_TIME_LIMIT:-}" ]] && env_vars="${env_vars} SBATCH_TIMELIMIT=${BUILD_TIME_LIMIT}"
+
+        local sbatch_extra=""
+        [[ -n "${QOS:-}" ]] && sbatch_extra="--qos=${QOS}"
+
+        info "Submitting PrismML llama.cpp build job for '${model_id}'..."
+        echo "    Environment: ${env_vars}" >&2
+        [[ -n "${sbatch_extra}" ]] && echo "    sbatch opts: ${sbatch_extra}" >&2
+
+        local submit_output
+        if ! submit_output=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
+            "cd ${REMOTE_CONTAINER_DIR} && ${env_vars} sbatch ${sbatch_extra} ${DEPLOY_DIR}/build_llamacpp_gh200.sh" 2>&1); then
+            error "Failed to submit llama.cpp build job"
+            echo "$submit_output" >&2
+            return 1
+        fi
+
+        local job_id
+        job_id=$(echo "$submit_output" | grep -oE '[0-9]+' | tail -1)
+        success "Submitted llama.cpp build job ${job_id}"
+        local sandbox_name
+        sandbox_name=$(resolve_container_name "$model_id" "${build_index:-1}")
+        echo "    Container: ${sandbox_name}" >&2
+
+        if $tail_logs; then
+            local log_file="${REMOTE_CONTAINER_DIR}/build_llamacpp_${job_id}.log"
+            tail_job_logs "$log_file" "$job_id"
+            echo ""
+            info "Build complete. Check with: ./olivia.sh build --list"
+        else
+            echo ""
+            info "Build running in background."
+            echo "    Check status: squeue -j ${job_id}" >&2
+            echo "    View logs:    ssh ${REMOTE_HOST} 'tail -f ${REMOTE_CONTAINER_DIR}/build_llamacpp_${job_id}.log'" >&2
+        fi
+        return 0
+    fi
 
     # Deploy build script
     if $do_deploy; then
@@ -1089,9 +1167,7 @@ resolve_preset_hf_home() {
 
 # Resolve preset + index to a container sandbox name.
 resolve_container_name() {
-    local prefix
-    prefix=$(preset_field "$1" prefix)
-    echo "vllm-${prefix}-${2:-1}-sandbox"
+    preset_query container "$1" "${2:-1}"
 }
 
 deploy_server_script() {
@@ -1100,7 +1176,7 @@ deploy_server_script() {
         return 1
     fi
 
-    info "Uploading run_vllm_server.sh to ${REMOTE_HOST}:${DEPLOY_DIR}/"
+    info "Uploading server scripts to ${REMOTE_HOST}:${DEPLOY_DIR}/"
 
     if ! ssh_run "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p ${DEPLOY_DIR}"; then
         error "Failed to create deploy dir ${DEPLOY_DIR}"
@@ -1111,6 +1187,22 @@ deploy_server_script() {
         "${REMOTE_USER}@${REMOTE_HOST}:${DEPLOY_DIR}/run_vllm_server.sh"; then
         error "Failed to upload server script"
         return 1
+    fi
+
+    # Deploy PrismML llama.cpp single-GPU multi-endpoint server + sticky proxy
+    if [[ -f "${LOCAL_LLAMACPP_SERVER_SCRIPT}" ]]; then
+        if ! scp_run "${LOCAL_LLAMACPP_SERVER_SCRIPT}" \
+            "${REMOTE_USER}@${REMOTE_HOST}:${DEPLOY_DIR}/run_llamacpp_server.sh"; then
+            error "Failed to upload run_llamacpp_server.sh"
+            return 1
+        fi
+    fi
+    if [[ -f "${LOCAL_LLAMACPP_PROXY_SCRIPT}" ]]; then
+        if ! scp_run "${LOCAL_LLAMACPP_PROXY_SCRIPT}" \
+            "${REMOTE_USER}@${REMOTE_HOST}:${DEPLOY_DIR}/llamacpp_sticky_proxy.py"; then
+            error "Failed to upload llamacpp_sticky_proxy.py"
+            return 1
+        fi
     fi
 
     # Also upload auxiliary files that run_vllm_server.sh expects at runtime.
@@ -1124,7 +1216,7 @@ deploy_server_script() {
         fi
     fi
 
-    success "Server script deployed"
+    success "Server scripts deployed"
     return 0
 }
 
@@ -1132,7 +1224,7 @@ list_server_containers() {
     info "Available containers in ${REMOTE_CONTAINER_DIR}:"
     echo ""
     ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
-        "ls -1d ${REMOTE_CONTAINER_DIR}/vllm-*-sandbox ${REMOTE_CONTAINER_DIR}/vllm-*.sif 2>/dev/null | xargs -I{} basename {}" 2>/dev/null || true
+        "ls -1d ${REMOTE_CONTAINER_DIR}/vllm-*-sandbox ${REMOTE_CONTAINER_DIR}/vllm-*.sif ${REMOTE_CONTAINER_DIR}/llamacpp-*-sandbox ${REMOTE_CONTAINER_DIR}/llamacpp-*.sif 2>/dev/null | xargs -I{} basename {}" 2>/dev/null || true
     echo ""
 }
 
@@ -1161,7 +1253,20 @@ start_server_job() {
         done <<< "${_penv}"
     fi
 
-    info "Starting vLLM server..."
+    # Detect engine: llamacpp presets dispatch to run_llamacpp_server.sh (keeps
+    # --job-name=${SERVER_JOB_NAME} so watch/logs/tunnel/router work unchanged).
+    local server_engine="vllm"
+    if [[ -n "${preset}" ]]; then
+        server_engine=$(preset_field "${preset}" engine 2>/dev/null || echo "vllm")
+    elif [[ "${container}" == llamacpp-* ]]; then
+        server_engine="llamacpp"
+    fi
+
+    if [[ "${server_engine}" == "llamacpp" ]]; then
+        info "Starting PrismML llama-server (${NUM_ENDPOINTS:-1} endpoint(s) on 1 GH200)..."
+    else
+        info "Starting vLLM server..."
+    fi
     echo "    Container: ${container}" >&2
     echo "    Model:     ${model}" >&2
     if [[ "${num_nodes}" -gt 1 ]]; then
@@ -1262,7 +1367,11 @@ start_server_job() {
         # unambiguous: the job waits for a full free node instead of accepting a
         # split allocation. --ntasks=1 keeps it a single task (run_vllm_server.sh
         # launches vllm directly, no srun/Ray for single-node).
-        sbatch_opts="--nodes=1 --ntasks=1 --gpus-per-node=${gpus_per_node} --cpus-per-task=$((gpus_per_node * 8))"
+        local cpus_req=$((gpus_per_node * 8))
+        if [[ "${server_engine}" == "llamacpp" ]]; then
+            cpus_req="${SERVER_CPUS:-16}"
+        fi
+        sbatch_opts="--nodes=1 --ntasks=1 --gpus-per-node=${gpus_per_node} --cpus-per-task=${cpus_req}"
         # Host memory for PARTIAL-node jobs. run_vllm_server.sh has `#SBATCH --mem=0`,
         # which reserves ALL of a node's memory (808 GB) even for one GPU, so the job
         # can only start on an otherwise empty node. Measured 2026-12-24: job 3414992
@@ -1352,7 +1461,7 @@ start_server_job() {
     # able to point each job at its own cache root keeps a weird failure in one
     # from being attributed to the other.
     local _k _v _fwd=""
-    for _k in $(compgen -v | grep -E '^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX|MISTRAL5)_[A-Z0-9_]+$|^(MAX_MODEL_LEN|MAX_NUM_SEQS|MAX_NUM_BATCHED_TOKENS|GPU_MEM_UTIL|CUDAGRAPH_MODE|KV_CACHE_DTYPE|FORCE_KV_CACHE_DTYPE|CPU_OFFLOAD_GB|CPU_OFFLOAD_PARAMS|KV_OFFLOAD_GB|ENABLE_SPECULATIVE|IDLE_TIMEOUT|SERVED_MODEL_NAME|ATTENTION_BACKEND|ENFORCE_EAGER|TRITON_CACHE_DIR|DG_JIT_CACHE_DIR|TORCHINDUCTOR_CACHE_DIR)$|^VLLM_[A-Z0-9_]+$' 2>/dev/null | sort -u); do
+    for _k in $(compgen -v | grep -E '^(DSV4|DSV41|GLM5|GLM52|GLM53|GLM53_FLASH|GLM47|KIMI|ORNITH|QWEN38|BOREALIS|LAGUNA|INKLING|MINIMAX|MISTRAL5|LLAMACPP|PULI)_[A-Z0-9_]+$|^(MAX_MODEL_LEN|MAX_NUM_SEQS|MAX_NUM_BATCHED_TOKENS|GPU_MEM_UTIL|CUDAGRAPH_MODE|KV_CACHE_DTYPE|FORCE_KV_CACHE_DTYPE|CPU_OFFLOAD_GB|CPU_OFFLOAD_PARAMS|KV_OFFLOAD_GB|ENABLE_SPECULATIVE|IDLE_TIMEOUT|SERVED_MODEL_NAME|ATTENTION_BACKEND|ENFORCE_EAGER|TRITON_CACHE_DIR|DG_JIT_CACHE_DIR|TORCHINDUCTOR_CACHE_DIR|NUM_ENDPOINTS|CONCURRENCY_PER_ENDPOINT|CTX_PER_SLOT|TOTAL_CTX|KV_CACHE_TYPE|SWA_CHECKPOINTS|CACHE_RAM_MIB|BATCH_SIZE|UBATCH_SIZE|SLOT_PROMPT_SIMILARITY|ENABLE_MPS|MPS_ACTIVE_THREAD_PERCENTAGE|ENABLE_STICKY_PROXY|STAGGER_LOAD|THREADS_PER_EP|MODEL_GGUF|EXTRA_LLAMACPP_ARGS|BASE_BACKEND_PORT|READY_TIMEOUT_S)$|^VLLM_[A-Z0-9_]+$' 2>/dev/null | sort -u); do
         case "$_k" in
             *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*APIKEY*|*API_KEY*|*_KEY)
                 warn "refusing to forward ${_k} (looks like a credential; env vars are echoed and visible in \`ps\`)"
@@ -1376,8 +1485,11 @@ start_server_job() {
     # above) or on any command line (which `ps` could expose on the shared login
     # node). Instead it is piped over stdin; the remote shell reads it into its
     # environment and sbatch's default --export=ALL carries it into the job.
-    local submit_output remote_submit
-    remote_submit="cd ${REMOTE_CONTAINER_DIR} && ${env_vars} sbatch ${sbatch_opts} ${DEPLOY_DIR}/run_vllm_server.sh"
+    local submit_output remote_submit target_script="${DEPLOY_DIR}/run_vllm_server.sh"
+    if [[ "${server_engine}" == "llamacpp" ]]; then
+        target_script="${DEPLOY_DIR}/run_llamacpp_server.sh"
+    fi
+    remote_submit="cd ${REMOTE_CONTAINER_DIR} && ${env_vars} sbatch ${sbatch_opts} ${target_script}"
     if [[ -n "${HF_TOKEN:-}" ]]; then
         submit_output=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
             "IFS= read -r HF_TOKEN && export HF_TOKEN && ${remote_submit}" <<<"${HF_TOKEN}" 2>&1) \

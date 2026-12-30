@@ -3614,12 +3614,15 @@ cmd_prefetch() {
 # Re-establish the 2FA'd master after a real drop (laptop sleep, network change,
 # persist window expiry). Costs one OTP, then restores any recorded tunnel.
 cmd_reconnect() {
+    local only_port=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --port)             set_local_port "$2"; shift 2 ;;
+            --port)             only_port="$2"; set_local_port "$2"; shift 2 ;;
             -h|--help)
                 echo "Usage: ./olivia.sh reconnect [--port PORT]"
-                echo "Re-establish the SSH master connection and restore the recorded tunnel."
+                echo "Re-establish the SSH master connection and restore every recorded tunnel"
+                echo "(or only the one on PORT). A tunnel to a server that no longer answers"
+                echo "is reported, not restored."
                 exit 0
                 ;;
             *) error "Unknown option: $1"; exit 1 ;;
@@ -3632,24 +3635,53 @@ cmd_reconnect() {
     close_master_connection
     ensure_master_connection || exit 1
 
-    # Restore a previously-recorded tunnel. A target ending in the router port
-    # means it was a `proxy tunnel` (to the durable router); otherwise it was a
-    # direct GPU tunnel.
-    if [[ -f "${TUNNEL_TARGET_FILE}" || -f "${TUNNEL_NODE_FILE}" ]]; then
-        local target
-        target=$(cat "${TUNNEL_TARGET_FILE}" 2>/dev/null || echo "")
+    _restore_recorded_tunnels "$only_port"
+}
+
+# Port forwards belong to the SSH master, so a dropped master takes every
+# tunnel with it. Restore each one recorded in /tmp/olivia-tunnel-<port>.target
+# (see _local_port_records), to the SAME target it had: a GPU tunnel goes back
+# to its recorded node if the server there still answers, a router tunnel to
+# wherever the router runs now. Nothing on the cluster is started or changed.
+_restore_recorded_tunnels() {
+    local only_port="${1:-}"
+    local records port target state node code found=0
+    records=$(_local_port_records)
+    # Read on fd 3: ssh inside the loop would otherwise eat the remaining records from stdin.
+    while IFS=$'\t' read -r port target state <&3; do
+        [[ -n "$port" ]] || continue
+        [[ -z "$only_port" || "$port" == "$only_port" ]] || continue
+        found=1
+        case "$state" in
+            live)
+                success "localhost:${port} -> ${target} is already up"
+                continue
+                ;;
+            taken:*)
+                warn "localhost:${port} is held by ${state#taken:}; not restoring the tunnel to ${target}"
+                continue
+                ;;
+        esac
+        set_local_port "$port"
         if [[ "$target" == *":${ROUTER_REMOTE_PORT}" ]]; then
-            info "Restoring router tunnel..."
-            proxy_tunnel
-        else
-            local gpu_node
-            if gpu_node=$(find_vllm_node); then
-                info "Restoring tunnel..."
-                setup_tunnel "$gpu_node"
-            else
-                warn "No running vLLM job found; tunnel not restored"
-            fi
+            info "localhost:${port}: restoring the router tunnel..."
+            proxy_tunnel || warn "localhost:${port}: router tunnel not restored"
+            continue
         fi
+        node="${target%%:*}"
+        code=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
+            "curl -s -m 5 -o /dev/null -w '%{http_code}' http://${target}/health" 2>/dev/null || true)
+        if [[ "$code" == "200" ]]; then
+            info "localhost:${port}: server on ${target} is up, restoring the tunnel..."
+            REMOTE_PORT="${target##*:}" setup_tunnel "$node" \
+                || warn "localhost:${port}: tunnel to ${target} not restored"
+        else
+            warn "localhost:${port}: nothing answers at ${target} (job ended or moved); not restored."
+            echo "    Once a server runs: ./olivia.sh tunnel up --port ${port}" >&2
+        fi
+    done 3<<< "$records"
+    if [[ "$found" == 0 ]]; then
+        info "No recorded tunnel${only_port:+ on port ${only_port}} to restore"
     fi
 }
 
@@ -3670,7 +3702,7 @@ Commands:
     proxy       Durable multi-model router on the small partition (start, tunnel, status)
     prefetch    Download model weights into persistent HF_HOME (login node)
     tunnel      Manage SSH tunnel
-    reconnect   Re-establish the SSH master after a drop and restore the tunnel
+    reconnect   Re-establish the SSH master after a drop and restore every recorded tunnel
     status      Show cluster and connection status
     cluster     Show Olivia partition utilization (queue, GPUs, reservations)
 

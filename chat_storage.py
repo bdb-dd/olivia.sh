@@ -384,6 +384,22 @@ class _SummaryJob:
 _SHUTDOWN_SENTINEL = object()
 
 
+def _quiet_fields(model: str) -> tuple[dict, str]:
+    """(request fields for the least reasoning, thinking kind) for a model.
+
+    Looks the model up in presets.json. An unknown model gets no extra fields:
+    a guessed thinking switch is ignored at best and an HTTP 400 at worst.
+    """
+    try:
+        import presets  # sits next to this file in the repo
+        p = presets.match_model(model)
+    except Exception:
+        return {}, "unknown"
+    if p is None or not p.client:
+        return {}, "unknown"
+    return p.quiet_fields(), p.client.get("thinking", "unknown")
+
+
 class Summarizer:
     """Background thread for title + rolling-summary generation.
 
@@ -521,11 +537,16 @@ class Summarizer:
             "temperature": 0.3,
             "max_tokens": max_tokens,
             "stream": False,
-            # Try to suppress chain-of-thought for housekeeping calls. Models
-            # without a thinking-toggle (e.g. Devstral, Llama) ignore this; the
-            # GLM-5.1 chat template honors it and skips reasoning entirely.
-            "chat_template_kwargs": {"enable_thinking": False},
         }
+        # Housekeeping calls should reason as little as the model allows. The
+        # request fields for that differ by family (enable_thinking, thinking,
+        # reasoning_effort, and Mistral 5 rejects chat_template_kwargs outright),
+        # so take them from the model's client profile in presets.json.
+        quiet, thinking = _quiet_fields(self.model)
+        payload.update(quiet)
+        if thinking in ("effort", "always"):
+            # It reasons anyway: leave room for that before the visible answer.
+            payload["max_tokens"] = max_tokens + 1024
         resp = self._session.post(
             f"{self.base_url}/v1/chat/completions",
             json=payload,

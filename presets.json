@@ -25,7 +25,22 @@
     "                       its GPU node(s) exclusively, so two models never collide on a node — the router",
     "                       tells them apart by the per-preset SLURM job name (vllm-server-<preset>), not the",
     "                       port. Override per preset only if you ever co-locate servers on one node.",
-    "  description        - human-readable summary"
+    "  description        - human-readable summary",
+    "  client             - name of an entry in the top-level `clients` table: how a CLIENT should",
+    "                       talk to this model (see below). Every preset except `generic` has one.",
+    "",
+    "Client profiles (top-level `clients`), read from each model's own chat template and",
+    "generation_config.json, so client scripts and the router stop guessing per family:",
+    "  thinking           - 'switch' (can be turned off), 'effort' (cannot be turned off, only",
+    "                       lowered), 'always' (no control), 'none' (not a reasoning model),",
+    "                       'unknown' (not checked)",
+    "  quiet              - request fields that make the model reason least: off for 'switch',",
+    "                       the lowest effort for 'effort'. Merge them into the request body.",
+    "  efforts            - accepted reasoning_effort values, when the template limits them;",
+    "                       default_effort is what the template uses when none is sent",
+    "  chat_template_kwargs - false if the server rejects any chat_template_kwargs (HTTP 400)",
+    "  sampling           - recommended temperature / top_p / top_k / min_p",
+    "  source             - where this was checked, and anything not yet confirmed"
   ],
   "version": 1,
   "defaults": {
@@ -35,6 +50,276 @@
     "index": 1,
     "port": 8000,
     "storage": "projects"
+  },
+  "clients": {
+    "glm-4.7": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0
+      },
+      "source": "QuantTrio/GLM-4.7-AWQ chat_template.jinja + generation_config.json (2026-12-30)"
+    },
+    "glm-5.1": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "source": "templates/glm51_chat_template.jinja (served instead of the repo's) + cyankiwi generation_config.json (2026-12-30)"
+    },
+    "glm-5.2": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "efforts": [
+        "high",
+        "max"
+      ],
+      "default_effort": "max",
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "source": "RedHatAI/GLM-5.2-FP8 and cyankiwi/GLM-5.2-AWQ-INT4 chat_template.jinja (identical) + generation_config.json (2026-12-30); GLM-5.3 assumed the same until its weights are published"
+    },
+    "glm-5.3-flash": {
+      "thinking": "effort",
+      "quiet": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "low"
+        }
+      },
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "default_effort": "max",
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "source": "zai-org/GLM-5.3-Flash chat_template.jinja + generation_config.json (2026-12-30)"
+    },
+    "deepseek-4": {
+      "thinking": "unknown",
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 1.0
+      },
+      "source": "deepseek-ai/DeepSeek-V4-Flash-0731 generation_config.json; no chat template in the repo (2026-12-30)"
+    },
+    "deepseek-4.1": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "thinking": false
+        }
+      },
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "default_effort": "high",
+      "source": "deepseek-ai/DeepSeek-V4.1-Flash-1017 and -1214 chat_template.jinja (2026-12-30): thinking / enable_thinking / thinking_mode='chat' all turn it off, reasoning_effort also takes an integer 1-100; no generation_config.json, so no sampling advice"
+    },
+    "kimi-k2.6": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "source": "moonshotai/Kimi-K2.6 chat_template.jinja (2026-12-30); sampling from Moonshot's deploy guide (temperature 0.6 with thinking off)"
+    },
+    "kimi-k2.7-code": {
+      "thinking": "always",
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "source": "moonshotai/Kimi-K2.7-Code chat_template.jinja + generation_config.json (2026-12-30): thinking-only, the template has no switch"
+    },
+    "laguna-m.1": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "min_p": 0.0
+      },
+      "source": "poolside/Laguna-M.1-FP8 chat_template.jinja + generation_config.json (2026-12-30); the template defaults to off, the server turns it on with --default-chat-template-kwargs"
+    },
+    "laguna-s-2.1": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": 20,
+        "min_p": 0.0
+      },
+      "source": "poolside/Laguna-S-2.1-FP8 chat_template.jinja + generation_config.json (2026-12-30)"
+    },
+    "qwen-3.8": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "xhigh"
+      ],
+      "default_effort": "xhigh",
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20
+      },
+      "source": "Qwen/Qwen3.8-27B-FP8 chat_template.jinja + generation_config.json (2026-12-30); README: the model did not reason on our server even with thinking on"
+    },
+    "qwen-4": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "efforts": [
+        "low",
+        "high",
+        "xhigh",
+        "off"
+      ],
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20
+      },
+      "source": "Qwen/Qwen4-35B-A3B-FP8 tokenizer-compat/chat_template.jinja + generation_config.json (2026-12-30); not confirmed that the server uses that template rather than the repo's own tokenizer code"
+    },
+    "ornith-1.5-large": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": 20
+      },
+      "source": "ornith-ai/Ornith-1.5-122B-FP8 and -397B-FP8 chat_template.jinja + generation_config.json (2026-12-30)"
+    },
+    "ornith-35b": {
+      "thinking": "switch",
+      "quiet": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20
+      },
+      "source": "ornith-ai/Ornith-1.5-35B-A3B-FP8 and deepreinforce-ai/Ornith-1.0-35B-FP8 chat_template.jinja + generation_config.json (2026-12-30)"
+    },
+    "muse-glimmer-1.5": {
+      "thinking": "effort",
+      "quiet": {
+        "reasoning_effort": "low"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "default_effort": "xhigh",
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 64
+      },
+      "source": "meta-models/Muse-Glimmer-1.5-30B chat_template.jinja + generation_config.json; tested on job 3494347 (2026-12-30): reasoning_effort works at the top level and in chat_template_kwargs, enable_thinking is ignored, any other effort is HTTP 400"
+    },
+    "mistral-5": {
+      "thinking": "effort",
+      "quiet": {
+        "reasoning_effort": "low"
+      },
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "chat_template_kwargs": false,
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "min_p": 0.005
+      },
+      "source": "Mistral 5 model cards and our serving notes (2026-12-23); the repos have no chat template (mistral tokenizer mode)"
+    },
+    "devstral-2": {
+      "thinking": "none",
+      "sampling": {
+        "temperature": 0.15
+      },
+      "source": "mistralai/Devstral-2-123B-Instruct-2512 generation_config.json (2026-12-30)"
+    },
+    "borealis": {
+      "thinking": "none",
+      "sampling": {
+        "top_p": 0.95,
+        "top_k": 64
+      },
+      "source": "NbAiLab/borealis-27b chat_template.jinja + generation_config.json (2026-12-30)"
+    },
+    "qwen-2.5": {
+      "thinking": "none",
+      "sampling": {
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20
+      },
+      "source": "Qwen/Qwen2.5-72B-Instruct generation_config.json (2026-12-30)"
+    },
+    "llama-3.3": {
+      "thinking": "none",
+      "source": "not a reasoning model; the repo is gated, so its generation_config.json was not read"
+    }
   },
   "presets": {
     "glm-5.1-744b-128k-2n": {
@@ -51,6 +336,7 @@
       "container_prefix": "glm51",
       "index": 1,
       "storage": "work",
+      "client": "glm-5.1",
       "description": "GLM-5.1 744B MoE+DSA, AWQ-4bit, vLLM v0.19.0 (recipe default)",
       "family": "glm",
       "version": "5.1",
@@ -72,6 +358,7 @@
       "container_prefix": "glm51",
       "index": 2,
       "storage": "work",
+      "client": "glm-5.1",
       "description": "GLM-5.1 on vLLM v0.20.0 + RayExecutorV2 (quarantined; same wedge)",
       "family": "glm",
       "version": "5.1",
@@ -96,6 +383,7 @@
       "container_prefix": "glm52",
       "index": 1,
       "storage": "work",
+      "client": "glm-5.2",
       "description": "GLM-5.2 744B MoE+DSA, block-FP8, 3-node TP=4+PP=3",
       "family": "glm",
       "version": "5.2",
@@ -121,6 +409,7 @@
       "container_prefix": "glm52",
       "index": 1,
       "storage": "projects",
+      "client": "glm-5.2",
       "description": "GLM-5.2 744B MoE+DSA, AWQ-INT4 (~415 GiB), 2-node TP=4+PP=2 (reuses the glm52 container; persistent tier). VALIDATED on the glm52 container; the glm53/v0.27.1 container is an untested alternative (PR#45895 native there rather than grafted).",
       "family": "glm",
       "version": "5.2",
@@ -144,6 +433,7 @@
       "container_prefix": "glm52",
       "index": 1,
       "storage": "work",
+      "client": "glm-5.2",
       "description": "GLM-5.3 744B MoE+DSA, block-FP8, 3-node TP=4+PP=3 — GLM-5.2's base re-post-trained, so it REUSES the glm52 container (no rebuild). Weights unreleased as of 2026-08-17",
       "family": "glm",
       "version": "5.3",
@@ -168,6 +458,7 @@
       "container_prefix": "glm53",
       "index": 1,
       "storage": "work",
+      "client": "glm-5.2",
       "description": "GLM-5.3 on a modern vLLM release (v0.27.1 + NGC 26.07, no PR graft) — own container, the upgrade path off glm52's pinned-main build",
       "family": "glm",
       "version": "5.3",
@@ -195,6 +486,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "projects",
+      "client": "glm-5.3-flash",
       "description": "GLM-5.3-Flash 320B/18B-active multimodal MoE — a DIFFERENT model from the 744B `glm53`: new arch Glm5NextForConditionalGeneration (45 layers = 34 KDA linear-attn + 11 NoPE sparse-MLA, 288 experts, mHC), native FP8 ~306 GiB, 1M ctx, MIT. Fits ONE node at TP=4 (tighter than glm47-AWQ's ~358 GB) and hybrid attn makes KV cheap. SOURCE BUILD on vLLM v0.32.0 + NGC 26.07 — glm5_next is native from v0.30.0 onward (NOT v0.29.0, despite what the recipe page claims), and v0.32.0's FlashInfer 0.7.0.post1 clears the >=0.6.18 NoPE-sparse-MLA floor. MTP head ships as layer 45 and vLLM registers Glm5NextMTPModel, but it is OFF by default (~7 GiB on a tight fit, unproven here). ⚠️ Hopper MUST run BF16 KV — --kv-cache-dtype fp8 is Blackwell-only for this model",
       "family": "glm",
       "version": "5.3-flash",
@@ -219,6 +511,7 @@
       "container_prefix": "glm53flash",
       "index": 2,
       "storage": "projects",
+      "client": "glm-5.3-flash",
       "description": "GLM-5.3-Flash from the PREBUILT arm64 image vllm/vllm-openai:glm53-flash (container index 2) — the FALLBACK, kept only in case the v0.32.0 source build regresses. This was the primary path while glm5_next was absent from the public vLLM repo (Aug-Sep 2026); v0.30.0 made it unnecessary. Same serve shape and same Hopper BF16-KV rule as glm53_flash",
       "family": "glm",
       "version": "5.3-flash",
@@ -244,6 +537,7 @@
       "container_prefix": "glm53",
       "index": 1,
       "storage": "projects",
+      "client": "borealis",
       "description": "Borealis 27B (National Library of Norway) Norwegian-centric instruct model, Gemma-3 arch, BF16 ~54 GB on a SINGLE GH200 (TP=1), multimodal SigLIP tower, 128K ctx. Shares the glm53 container",
       "family": "borealis",
       "params": "27b",
@@ -267,6 +561,7 @@
       "container_prefix": "glm53",
       "index": 1,
       "storage": "work",
+      "client": "deepseek-4",
       "description": "DeepSeek-V4-Flash-0731 MoE (256+1 experts, 6 active), block-FP8 ~167 GB, 1 node TP=4, 1M ctx via YaRN. ⚠️ BLOCKED on vLLM v0.27.1 + NGC 26.07: its compressor unconditionally uses cutedsl at head_dim=512 on CUDA, which needs `quack`, and quack-kernels pins nvidia-cutlass-dsl==4.6.2 against vLLM 4.6.0 — unsatisfiable. Preset kept for a future vLLM. See README",
       "family": "deepseek",
       "version": "4-flash",
@@ -292,6 +587,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "deepseek-4.1",
       "description": "DeepSeek-V4.1-Flash — 552B backbone + 196B Engram memory, 8B active per prompt token / 16B per output token, 40 layers, 384+1 experts (6 active), 1M ctx via YaRN, vision-language, MIT. Arch DeepseekV41ForCausalLM, native in vLLM from v0.30.0 → REUSES the glm53flash container (v0.32.1.dev0), no build. THE POINT OF THIS PRESET: Engram's 196.6B-param hash tables (259.5 GiB, ~47 GiB/rank at TP4) are SPARSELY accessed by token lookup, so `--engram-config {cpu_offload:true}` parks them in pinned Grace host memory and the 96 GB cards hold only the backbone. KV is near-free (890 B/token, FP4 latents shared across layers) so WEIGHTS, not cache, set capacity. Needs fp8 KV (like dsv4, INVERSE of GLM-5.3-Flash). Backend FLASHMLA_SPARSE_DSV41 (compiled into vLLM) — flashinfer is NOT needed; the earlier 'blocked on flashinfer' claim was disproved 2026-11-02. DSpark is the only spec-decode method (V4.1 dropped MTP). This is the BATCH operating point; see deepseek-4.1-flash-748b-1m and -128k-lowlat for the other two",
       "family": "deepseek",
       "version": "4.1-flash",
@@ -315,6 +611,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "deepseek-4.1",
       "env": {
         "MAX_MODEL_LEN": "1048576",
         "DSV41_SPARSE_MLA_WORKSPACE_FACTOR": "2",
@@ -343,6 +640,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "deepseek-4.1",
       "env": {
         "ENABLE_SPECULATIVE": "1",
         "CPU_OFFLOAD_GB": "4"
@@ -372,6 +670,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "deepseek-4.1",
       "description": "DeepSeek-V4.1-Flash-1214 (2026-12-12), the updated weights of the 1017 build behind deepseek-4.1-flash-748b-128k: identical config.json and tensor names, so the same tuned settings apply (Engram tables in Grace memory, fp8 KV, FLASHMLA_SPARSE_DSV41). Uses the mistral5 container (prebuilt vLLM nightly c389fd6), because the glm53flash container was emptied by the /cluster/work purge. MIT",
       "family": "deepseek",
       "version": "4.1-flash",
@@ -398,6 +697,7 @@
       "container_prefix": "glm53",
       "index": 1,
       "storage": "work",
+      "client": "laguna-s-2.1",
       "description": "Laguna S 2.1 (Poolside) MoE (256 experts, 10 active), FP8 ~131 GB, 1 node TP=4, 1M ctx, alternating full/sliding-window attn. Speculative decode via the separate DFlash draft (vLLM registers DFlashLagunaForCausalLM). Shares the glm53 container",
       "family": "laguna",
       "version": "s-2.1",
@@ -422,6 +722,7 @@
       "container_prefix": "glm53",
       "index": 1,
       "storage": "projects",
+      "client": "qwen-3.8",
       "description": "Qwen3.8 27B DENSE multimodal (Qwen3_5ForConditionalGeneration), block-FP8 ~30 GB on a SINGLE GH200 card (TP=1), hybrid linear+full attn, 262K ctx. Shares the glm53 container — vLLM v0.27.1 registers this arch natively",
       "family": "qwen",
       "version": "3.8",
@@ -445,6 +746,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "qwen-4",
       "env": {
         "MAX_MODEL_LEN": "1048576"
       },
@@ -472,6 +774,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "muse-glimmer-1.5",
       "env": {
         "MAX_MODEL_LEN": "1048576"
       },
@@ -497,6 +800,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "muse-glimmer-1.5",
       "env": {
         "MAX_MODEL_LEN": "1048576",
         "MUSE_GLIMMER_INSTANCES": "4"
@@ -529,7 +833,8 @@
       "quant": "AWQ int4",
       "ctx": "32k",
       "status": "no current benchmark",
-      "perf": "—"
+      "perf": "—",
+      "client": "glm-4.7"
     },
     "kimi-k2.6-1t-128k-2n": {
       "aliases": [
@@ -545,6 +850,7 @@
       "container_prefix": "kimi",
       "index": 4,
       "storage": "work",
+      "client": "kimi-k2.6",
       "description": "Kimi K2.6 1T MoE (32B active), native int4, MLA, multimodal",
       "family": "kimi",
       "version": "k2.6",
@@ -570,6 +876,7 @@
       "container_prefix": "kimi",
       "index": 4,
       "storage": "work",
+      "client": "kimi-k2.7-code",
       "description": "Kimi K2.7-Code 1T MoE (32B active), native int4 (reuses kimi container)",
       "family": "kimi",
       "version": "k2.7-code",
@@ -596,6 +903,7 @@
       "container_prefix": "laguna",
       "index": 1,
       "storage": "projects",
+      "client": "laguna-m.1",
       "description": "Laguna M.1 225B MoE (23B active), block-FP8, single-node TP=4, CUDAGraph on",
       "family": "laguna",
       "version": "m.1",
@@ -622,6 +930,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "ornith-1.5-large",
       "description": "Ornith 1.5 397B MoE (Qwen3.5 hybrid GDN+full attn, 512 experts top-10) flagship, channel/token FP8 W8A8 (418 GB), 2-node TP=4+PP=2, 256K ctx (1M via YaRN). 1.5's FP8 SHIPS the MTP head (1.0's did not). Runs on the glm53flash container (vLLM v0.32.1; qwen3_5_moe native since 0.19.1) — no build",
       "family": "ornith",
       "version": "1.5",
@@ -645,6 +954,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "ornith-1.5-large",
       "env": {
         "MAX_MODEL_LEN": "1048576",
         "ORNITH_YARN_FACTOR": "4"
@@ -673,6 +983,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "ornith-1.5-large",
       "description": "Ornith 1.5 397B on ONE node (TP=4) — the dsv41 lesson: 418 GB of weights exceed 384 GB of HBM, so CPU_OFFLOAD_GB=20 (routed experts only) parks the excess in Grace LPDDR5X behind NVLink-C2C. Measured: 59 tok/s single-stream, 299 @64, 458K-token pool. Same weights as `ornith`; half the GPUs, no cross-node PP",
       "family": "ornith",
       "version": "1.5",
@@ -697,6 +1008,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "ornith-1.5-large",
       "env": {
         "ENABLE_SPECULATIVE": "1",
         "ORNITH_SPEC_METHOD": "mtp",
@@ -728,6 +1040,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "projects",
+      "client": "ornith-1.5-large",
       "description": "Ornith 1.5 122B-A10B MoE (NEW size; Qwen3.5 hybrid GDN+full attn, 48 layers, 256 experts top-8) channel/token FP8 W8A8 (133 GB), single node TP=4, 256K ctx (1M via YaRN), MTP head shipped. Runs on the glm53flash container — no build",
       "family": "ornith",
       "version": "1.5",
@@ -751,6 +1064,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "projects",
+      "client": "ornith-1.5-large",
       "env": {
         "MAX_MODEL_LEN": "1048576",
         "ORNITH_YARN_FACTOR": "4"
@@ -782,6 +1096,7 @@
       "container_prefix": "ornith",
       "index": 1,
       "storage": "projects",
+      "client": "ornith-35b",
       "description": "Ornith 1.0 35B MoE (Qwen3.5, ~3B active) FP8 on a SINGLE GH200 card (TP=1), MTP on, 256K ctx — max single-user throughput (shares the ornith container)",
       "family": "ornith",
       "version": "1.0",
@@ -805,6 +1120,7 @@
       "container_prefix": "glm53flash",
       "index": 1,
       "storage": "work",
+      "client": "ornith-35b",
       "description": "Ornith 1.5 35B-A3B MoE (Qwen3.5 hybrid GDN+full attn, 40 layers, 256 experts top-8, ~3B active) channel/token FP8 W8A8 (39 GB) on ONE GH200 card (TP=1), 256K ctx, MTP ON by default (measured: the right spec method here — DFlash x8 ties it only at batch-1 short context and loses 40% @64). Runs on the glm53flash container — no build. Weights on the work tier. The 1.0 35B is ornith-1.0-35b-256k",
       "family": "ornith",
       "version": "1.5",
@@ -829,6 +1145,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "mistral-5",
       "env": {
         "ENABLE_SPECULATIVE": "0",
         "MISTRAL5_MAX_NUM_SEQS": "256"
@@ -857,6 +1174,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "mistral-5",
       "env": {
         "MAX_MODEL_LEN": "1048576",
         "MISTRAL5_MAX_NUM_SEQS": "32"
@@ -887,6 +1205,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "mistral-5",
       "description": "Mistral 5 Flash (NemoChonk preview) 422B/24B-active multimodal reasoning MoE on one 4-GPU node (TP=4). Hybrid: 40 linear-attention + 12 sparse-MQA layers, 512 MXFP4 experts (~241 GiB, ~60 GiB per card), native 1M ctx, MTP x3 ON. Prebuilt vLLM nightly c389fd6. Upstream verified it on 4x H200; nobody has published a 96 GB-card result. Licence restricts model-as-a-service and >$1B-revenue use",
       "family": "mistral",
       "version": "5-flash",
@@ -911,6 +1230,7 @@
       "container_prefix": "mistral5",
       "index": 1,
       "storage": "work",
+      "client": "mistral-5",
       "env": {
         "MAX_MODEL_LEN": "1048576",
         "MISTRAL5_MAX_NUM_SEQS": "16"
@@ -943,7 +1263,8 @@
       "quant": "FP8",
       "ctx": "32k",
       "status": "no current benchmark",
-      "perf": "—"
+      "perf": "—",
+      "client": "devstral-2"
     },
     "llama-3.3-70b-32k": {
       "aliases": [
@@ -963,7 +1284,8 @@
       "quant": "BF16",
       "ctx": "32k",
       "status": "no current benchmark",
-      "perf": "—"
+      "perf": "—",
+      "client": "llama-3.3"
     },
     "qwen-2.5-72b-32k": {
       "aliases": [
@@ -983,7 +1305,8 @@
       "quant": "BF16",
       "ctx": "32k",
       "status": "no current benchmark",
-      "perf": "—"
+      "perf": "—",
+      "client": "qwen-2.5"
     },
     "generic": {
       "aliases": [],
@@ -1008,6 +1331,7 @@
       "container_prefix": "glm52",
       "index": 1,
       "storage": "projects",
+      "client": "glm-5.2",
       "description": "GLM-5.2 AWQ-INT4 SINGLE-node TP=4 via Grace weight offload (--cpu-offload-gb); no PP wedge, long-context experiment. Requires CPU_OFFLOAD_GB (auto-defaults 40).",
       "family": "glm",
       "version": "5.2",
@@ -1033,6 +1357,7 @@
       "container_prefix": "glm52",
       "index": 1,
       "storage": "projects",
+      "client": "glm-5.2",
       "description": "GLM-5.2 AWQ-INT4 body + grafted FP8 MTP layer-78 (dnhkng graft of GLM-5.2-FP8). LOCAL-PATH model. Single-node TP=4 + Grace offload + MTP spec-decode (auto-on via 'MTP' in path). Container vLLM MUST carry patches/vllm-awq-fp8-mtp-quant-config.patch (live-patch or rebuild).",
       "family": "glm",
       "version": "5.2",

@@ -11,7 +11,7 @@ instead of hanging, so the probe terminates quickly.
 Usage:
   python bench_serving.py                              # :8010, Kimi, conc 1,2,4
   python bench_serving.py --concurrency 1,2,4,8 --max-tokens 256
-  python bench_serving.py --thinking                   # leave Kimi thinking on
+  python bench_serving.py --thinking                   # leave thinking on
 """
 import argparse
 import json
@@ -42,8 +42,10 @@ def one_request(args, idx, out):
         "stream_options": {"include_usage": True},
     }
     if not args.thinking:
-        # instant mode: measure pure answer decode, not reasoning
-        body["chat_template_kwargs"] = {"thinking": False}
+        # Least reasoning, to measure answer decode rather than reasoning. The
+        # request fields come from the model's client profile in presets.json
+        # (Kimi: chat_template_kwargs thinking=false).
+        body.update(args.quiet)
 
     t0 = time.time()
     ttft = None
@@ -138,9 +140,21 @@ def main():
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--concurrency", default="1,2,4", help="comma list of concurrency levels")
     ap.add_argument("--runs", type=int, default=3, help="single-stream runs at conc=1 (run 0 is warmup)")
-    ap.add_argument("--thinking", action="store_true", help="leave Kimi thinking mode on (default: off)")
+    ap.add_argument("--thinking", action="store_true",
+                    help="leave thinking on (default: as little as the model allows, "
+                         "from its client profile in presets.json)")
     ap.add_argument("--stall", type=float, default=45.0, help="inter-token timeout (s) that flags a wedge")
     args = ap.parse_args()
+    args.quiet = {}
+    if not args.thinking:
+        try:
+            import presets  # next to this script in the repo
+            p = presets.match_model(args.model)
+            args.quiet = p.quiet_fields() if p else {}
+        except Exception:
+            p = None
+        if not p or not p.client:
+            print(f"note: no client profile for {args.model!r}; sending no thinking switch")
 
     print(f"benchmark -> {args.base}  model={args.model}  max_tokens={args.max_tokens}  "
           f"thinking={'on' if args.thinking else 'off'}  stall={args.stall:.0f}s")

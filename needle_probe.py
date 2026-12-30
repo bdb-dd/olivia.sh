@@ -48,6 +48,23 @@ def build(target_tokens, cpt, code):
     )
 
 
+def client_quiet(model):
+    """(quiet request fields, thinking kind) from presets.json, if it is reachable.
+
+    presets.py sits next to this script in the repo; a copy run elsewhere (for
+    example from a bench directory on the login node) falls back to sending no
+    thinking switch at all.
+    """
+    try:
+        import presets
+        p = presets.match_model(model)
+    except Exception:
+        return {}, "unknown"
+    if p is None or not p.client:
+        return {}, "unknown"
+    return p.quiet_fields(), p.client.get("thinking", "unknown")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
@@ -55,15 +72,31 @@ def main():
     ap.add_argument("--targets", default="32768,200000")
     ap.add_argument("--chars-per-token", type=float, default=5.48)
     ap.add_argument("--timeout", type=float, default=3600)
-    # Mistral tokenizers reject any chat_template_kwargs with HTTP 400, and Mistral 5
-    # cannot stop thinking, so it also needs room to finish before it answers:
-    #   --chat-template-kwargs '' --reasoning-effort low --max-tokens 2048
-    ap.add_argument("--chat-template-kwargs", default='{"enable_thinking": false}',
-                    help="JSON dict sent with each request; '' sends none")
-    ap.add_argument("--reasoning-effort", default="",
-                    help="reasoning_effort to send (default: not sent)")
-    ap.add_argument("--max-tokens", type=int, default=64)
+    # By default the thinking switch comes from the model's client profile in
+    # presets.json (`presets.py client <model>`): off where the model allows it,
+    # the lowest effort where it does not. The flags below override it.
+    ap.add_argument("--chat-template-kwargs", default=None,
+                    help="JSON dict sent with each request; '' sends none "
+                         "(default: from the model's client profile)")
+    ap.add_argument("--reasoning-effort", default=None,
+                    help="reasoning_effort to send; '' sends none "
+                         "(default: from the model's client profile)")
+    ap.add_argument("--max-tokens", type=int, default=None,
+                    help="default 64, or 2048 for a model that cannot stop thinking")
     a = ap.parse_args()
+    quiet, thinking = client_quiet(a.model)
+    if thinking == "unknown":
+        import sys
+        print(f"note: no client profile for {a.model!r} (presets.json not found or model "
+              "not in it): sending no thinking switch; set the flags if it reasons",
+              file=sys.stderr)
+    if a.chat_template_kwargs is None:
+        ctk = quiet.get("chat_template_kwargs")
+        a.chat_template_kwargs = json.dumps(ctk) if ctk else ""
+    if a.reasoning_effort is None:
+        a.reasoning_effort = quiet.get("reasoning_effort", "")
+    if a.max_tokens is None:
+        a.max_tokens = 2048 if thinking in ("effort", "always") else 64
     print("target_tokens,prompt_tokens,found,seconds,answer")
     for t in [int(x) for x in a.targets.split(",")]:
         code = "".join(random.choice(string.ascii_uppercase + string.digits) for _ in range(8))

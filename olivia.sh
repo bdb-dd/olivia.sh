@@ -1202,10 +1202,15 @@ start_server_job() {
     fi
     env_vars+=" HF_HOME=${hf_home_eff}"
 
-    # Point the GLM-5.1 chat-template override at this branch's deploy dir (the
-    # default inside run_vllm_server.sh is ${CONTAINER_DIR}/glm51_chat_template.jinja,
-    # which is the shared, clobber-prone path). Harmless for non-GLM-5.1 presets.
-    env_vars+=" CHAT_TEMPLATE_FILE=${DEPLOY_DIR}/glm51_chat_template.jinja"
+    # GLM-5.1 only: point its chat-template override at this branch's deploy dir
+    # (the default inside run_vllm_server.sh is
+    # ${CONTAINER_DIR}/glm51_chat_template.jinja, the shared, clobber-prone path).
+    # run_vllm_server.sh reads CHAT_TEMPLATE_FILE only for GLM-5.1, so other
+    # presets get nothing. Use the same model test as IS_GLM51 there. A
+    # CHAT_TEMPLATE_FILE set by the caller (a path on the cluster) wins.
+    if [[ "${model}" == *"GLM-5.1"* || "${model}" == *"glm-5.1"* ]]; then
+        env_vars+=" CHAT_TEMPLATE_FILE=${CHAT_TEMPLATE_FILE:-${DEPLOY_DIR}/glm51_chat_template.jinja}"
+    fi
 
     # Forward selected debug/tuning env vars if the caller set them. Useful for
     # diagnosing startup hangs: `VERBOSE=1 ./olivia.sh server start glm51`
@@ -1329,7 +1334,8 @@ start_server_job() {
     # run_vllm_server.sh is INERT through `olivia.sh server start`.
     #
     # Discovered 2026-11-03: only CONTAINER_DIR/CONTAINER/MODEL/NUM_NODES/
-    # TP_SIZE/PP_SIZE/HF_HOME/CHAT_TEMPLATE_FILE reached the job. `sbatch`'s
+    # TP_SIZE/PP_SIZE/HF_HOME (and, for GLM-5.1, CHAT_TEMPLATE_FILE) reached
+    # the job. `sbatch`'s
     # --export=ALL exports the REMOTE shell's environment, and ssh does not
     # carry arbitrary local variables, so anything not in this prefix was simply
     # dropped. `DSV41_ENGRAM_USE_THP=true ./olivia.sh server start dsv41`

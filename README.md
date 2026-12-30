@@ -201,6 +201,16 @@ Pick the model with the request's **`model` field** — a preset name (`glm51`,
 what's live right now. Supported paths: `/v1/chat/completions`, `/v1/completions`,
 `/v1/models`.
 
+Each model in `/v1/models` also carries **`olivia_client`**: how to talk to it,
+read from the model's own chat template and `generation_config.json`. `thinking`
+says whether reasoning can be turned off (`switch`), only lowered (`effort`),
+not controlled (`always`) or does not exist (`none`). `quiet` holds the request
+fields for the least reasoning: merge them into the request body. `sampling`
+gives the recommended temperature, top_p, top_k and min_p. The fields differ by
+family (`enable_thinking`, `thinking`, `reasoning_effort`), and Mistral 5 rejects
+`chat_template_kwargs` with HTTP 400, so read them here instead of guessing.
+Without the router: `python3 presets.py client <preset-or-model>`.
+
 ```bash
 # Discover what's live
 curl http://localhost:8003/v1/models

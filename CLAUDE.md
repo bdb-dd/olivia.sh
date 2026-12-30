@@ -253,6 +253,14 @@ Mechanism notes:
 ./olivia.sh reconnect          # Re-auth after a drop and restore the tunnel
 ```
 
+**Which local port goes where.** Every server listens on port 8000 on its own node,
+so `cluster` and `status` show `http://<node>:8000`. Each forward is recorded in
+`/tmp/olivia-tunnel-<local port>.target` (set the port with `LOCAL_PORT`), and both
+views read those records: a job reached by a live forward gets `← localhost:<port>`,
+and a **Local ports** section lists every record with what it really reaches (the
+model id the local port answers with), or marks it stale (nothing listens) or held
+by another process.
+
 **Connection durability (mitigating 2FA fragility):**
 Olivia requires password + OTP on every *new* interactive SSH connection (SSH
 keys do not bypass 2FA). ControlMaster pays that 2FA once and multiplexes; the

@@ -179,3 +179,22 @@ Once $(E^*, C^*, \text{MPS}^*, \text{KV}^*, \text{ub}^*)$ is empirically selecte
 | `presets.json`, `olivia.sh`, `README.md`, `CLAUDE.md` | Update | Register preset, CLI dispatch, NAL license warning, and measured `(E, C)` results |
 
 **Estimated total allocation:** **~2.5–3.0 GPU-h** on `QOS=devel` (single-GPU backfill).
+
+---
+
+## 6. Measured Results & Final Sweet Spot (2026-12-30, Actual Spend: ~1.6 GPU-h)
+
+All stages (0 through 4) completed on 1× Olivia `NVIDIA GH200 120GB` (95.6 GiB HBM3, jobs `3488002`, `3488085`, `3488108`, `3488243`, `3488550`, `3488869`, `3493856`):
+
+- **Correctness & SWA warm-prefix verified:** `test-backend-ops` 28/28 `MUL_MAT` + 1/1 `GET_ROWS`; `needle_probe.py` 3/3 passed up to **109,723 tokens**; multi-turn `+1K` deltas hit **98.7–99.0% prefix cache** with `-ctxcp 32` and **0 failures** across all tested cells (up to 64×131K).
+- **Three decisive engine findings:**
+  1. **`-no-kvu` + `f16` KV + `-ub 512`** delivered **+73% aggregate throughput** (`80.0 → 138.5 tok/s` at `E=1, C=8`), **3.3× lower p95 TTFT** (`23.7s → 7.1s`), and **-6.1 GiB VRAM** vs `-kvu, f16, -ub 2048`.
+  2. **CUDA MPS is required for `E > 1` on Olivia** (`Exclusive_Process` compute mode rejects `MPS=0` on `ep1`); job-scoped `nvidia-cuda-mps-control` worked cleanly inside Singularity for `E = 2, 4, 6, 8`.
+  3. **Hard `C = 4 → C = 5` `mmvq → mmq` cliff** (`-41%` aggregate, `-63%` decode across `E=1, 2, 4`). Keeping **`C = 4` per endpoint** and scaling `E` under MPS stays inside `mmvq`:
+     - **Default balanced sweet spot (`E=2 × C=4`, `f16`, `MPS=1`):** **`202.6 tok/s`** agg, **`37.8 tok/s`** decode/stream, **`6.40 s`** p95 TTFT, `43.0 GiB` VRAM (**+56% agg / +77% decode vs `1×8`**).
+     - **High-concurrency sweet spot (`E=4 × C=4`, `f16`, `MPS=1`):** **`203.1 tok/s`** agg, **`20.0 tok/s`** decode/stream, **`12.21 s`** p95 TTFT, `71.8 GiB` VRAM (**+31% agg / +39% decode vs `1×16`**).
+     - **Interactive low-N (`E=1 × C=4`, `f16`):** `175.1 tok/s` agg, **`67.2 tok/s`** decode/stream, `3.80 s` p95 TTFT, `21.5 GiB` VRAM.
+     - **Peak batch (`E=2 × C=16`, `f16`, `MPS=1`):** **`210.6 tok/s`** agg (`9.9 tok/s` decode, `26.8 s` p95 TTFT); **max capacity (`E=1 × C=64`, `q8_0`):** 64 concurrent 131K sessions in `68.0 GiB` VRAM.
+
+See `README.md` (`## Performance`) for the complete `(E, C)` table. These defaults (`NUM_ENDPOINTS=2`, `CONCURRENCY_PER_ENDPOINT=4`, `KV_CACHE_TYPE=f16`, `KV_UNIFIED=0`, `UBATCH_SIZE=512`, `ENABLE_MPS=auto`) are now baked into `run_llamacpp_server.sh` and `presets.json`.
+

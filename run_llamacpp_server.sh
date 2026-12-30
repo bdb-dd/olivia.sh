@@ -41,19 +41,30 @@ MODEL_GGUF="${MODEL_GGUF:-}"
 HF_CACHE="${HF_HOME:-${HF_CACHE:-}}"
 
 # Multi-endpoint topology on 1 GH200
-NUM_ENDPOINTS="${NUM_ENDPOINTS:-1}"
-CONCURRENCY_PER_ENDPOINT="${CONCURRENCY_PER_ENDPOINT:-8}"
+# Measured sweet spot at ~119K warm-prefix agentic decode (jobs 3488869/3493856):
+#   PTQ1_G switches mmvq -> mmq at C=5 (-41% agg, -63% decode), so C=4 is the
+#   hard per-endpoint ceiling for fast decode. Default E=2 x C=4 (N=8, MPS=1,
+#   f16 KV, -no-kvu, -ub 512) delivers 202.6 tok/s agg / 37.8 tok/s decode /
+#   6.4s p95 TTFT in 43 GiB VRAM (+56% agg vs E=1xC=8). Override to E=4 C=4
+#   (N=16, 203.1 tok/s, 20.0/stream, 72 GiB) or E=1 C=4 (N=4, 67.2/stream).
+NUM_ENDPOINTS="${NUM_ENDPOINTS:-2}"
+CONCURRENCY_PER_ENDPOINT="${CONCURRENCY_PER_ENDPOINT:-4}"
 CTX_PER_SLOT="${CTX_PER_SLOT:-131072}"
 # Default: give every slot a full CTX_PER_SLOT budget (zero eviction under load).
 # Override TOTAL_CTX explicitly to test unified-KV oversubscription.
 TOTAL_CTX="${TOTAL_CTX:-$((CONCURRENCY_PER_ENDPOINT * CTX_PER_SLOT))}"
 
 # KV cache, SWA checkpoints, batching, and Grace RAM prompt cache
-KV_CACHE_TYPE="${KV_CACHE_TYPE:-q8_0}"           # q8_0 (~0.90 GiB/131K, 0.00025 KLD) or f16 (~1.70 GiB)
+# Stage 3 measured on GH200 (E=1, C=8 @ 119K warm-prefix):
+#   -no-kvu (KV_UNIFIED=0) beats -kvu by +61% tok/s & 3.3x lower p95 TTFT
+#   f16 KV beats q8_0 by +19% tok/s (switch to q8_0 only when >32-47 slots @ 131K)
+#   -ub 512 beats -ub 2048 by +8% tok/s & -3.1 GiB VRAM under concurrent deltas
+KV_CACHE_TYPE="${KV_CACHE_TYPE:-f16}"            # f16 (~1.70 GiB/131K, fastest) or q8_0 (~0.90 GiB/131K)
+KV_UNIFIED="${KV_UNIFIED:-0}"                    # 0 = -no-kvu (partitioned per-slot, +61% faster), 1 = -kvu
 SWA_CHECKPOINTS="${SWA_CHECKPOINTS:-32}"         # Critical for 39 SWA layers in multi-turn agentic loops
 CACHE_RAM_MIB="${CACHE_RAM_MIB:-0}"              # 0 isolates pure HBM; raise (e.g. 64000) for Grace RAM spill
-BATCH_SIZE="${BATCH_SIZE:-2048}"
-UBATCH_SIZE="${UBATCH_SIZE:-512}"                # Sweep 512 / 1024 / 2048 for delta-prefill vs decode balance
+BATCH_SIZE="${BATCH_SIZE:-4096}"
+UBATCH_SIZE="${UBATCH_SIZE:-512}"                # 512 wins concurrent delta-prefill + decode & saves ~3 GiB/ep
 SLOT_PROMPT_SIMILARITY="${SLOT_PROMPT_SIMILARITY:-0.10}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-loyal-puli-1.5-30b}"
 
@@ -65,8 +76,10 @@ HOST="${LLAMACPP_BIND_HOST:-0.0.0.0}"
 ENABLE_STICKY_PROXY="${ENABLE_STICKY_PROXY:-auto}"
 STICKY_PROXY_SCRIPT="${STICKY_PROXY_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/llamacpp_sticky_proxy.py}"
 
-# CUDA MPS (multi-process concurrent kernel execution on Hopper SMs)
-ENABLE_MPS="${ENABLE_MPS:-0}"
+# CUDA MPS (multi-process concurrent kernel execution on Hopper SMs).
+# Olivia GH200 GPUs run in Exclusive_Process compute mode, so E > 1 REQUIRES MPS.
+# auto -> 1 whenever NUM_ENDPOINTS > 1, 0 when NUM_ENDPOINTS == 1.
+ENABLE_MPS="${ENABLE_MPS:-auto}"
 MPS_ACTIVE_THREAD_PERCENTAGE="${MPS_ACTIVE_THREAD_PERCENTAGE:-}" # optional per-client SM cap (e.g. 50)
 
 # Startup & threading
@@ -162,12 +175,20 @@ MODEL_GGUF="$(resolve_model_gguf)"
 MODEL_GGUF="$(readlink -f "${MODEL_GGUF}")"
 MODEL_DIR="$(dirname "${MODEL_GGUF}")"
 
-# Resolve proxy mode
+# Resolve proxy & MPS modes
 USE_STICKY_PROXY=0
 if [[ "${ENABLE_STICKY_PROXY}" == "1" ]]; then
     USE_STICKY_PROXY=1
 elif [[ "${ENABLE_STICKY_PROXY}" == "auto" && "${NUM_ENDPOINTS}" -gt 1 ]]; then
     USE_STICKY_PROXY=1
+fi
+
+if [[ "${ENABLE_MPS}" == "auto" ]]; then
+    if [[ "${NUM_ENDPOINTS}" -gt 1 ]]; then
+        ENABLE_MPS=1
+    else
+        ENABLE_MPS=0
+    fi
 fi
 
 if [[ "${USE_STICKY_PROXY}" == "1" && ! -f "${STICKY_PROXY_SCRIPT}" ]]; then
@@ -194,7 +215,7 @@ echo "  Served alias:     ${SERVED_MODEL_NAME}"
 echo "  Endpoints (E):    ${NUM_ENDPOINTS}"
 echo "  Slots/ep (C):     ${CONCURRENCY_PER_ENDPOINT}  (total N=$((NUM_ENDPOINTS * CONCURRENCY_PER_ENDPOINT)))"
 echo "  Ctx/slot:         ${CTX_PER_SLOT}  (total_ctx/ep=${TOTAL_CTX})"
-echo "  KV cache type:    ${KV_CACHE_TYPE}"
+echo "  KV cache type:    ${KV_CACHE_TYPE} (unified=${KV_UNIFIED})"
 echo "  SWA checkpoints:  ${SWA_CHECKPOINTS}"
 echo "  Grace RAM cache:  ${CACHE_RAM_MIB} MiB/ep"
 echo "  Batch / uBatch:   ${BATCH_SIZE} / ${UBATCH_SIZE}"
@@ -344,8 +365,6 @@ for (( i=0; i<NUM_ENDPOINTS; i++ )); do
         -fa on
         -ctk "${KV_CACHE_TYPE}"
         -ctv "${KV_CACHE_TYPE}"
-        -kvu
-        --kv-unified-per-slot "${CTX_PER_SLOT}"
         -np "${CONCURRENCY_PER_ENDPOINT}"
         -c "${TOTAL_CTX}"
         -ctxcp "${SWA_CHECKPOINTS}"
@@ -361,6 +380,11 @@ for (( i=0; i<NUM_ENDPOINTS; i++ )); do
         --top-k "${LLAMACPP_TOP_K}"
         --min-p "${LLAMACPP_MIN_P}"
     )
+    if [[ "${KV_UNIFIED}" == "1" ]]; then
+        LLAMA_CMD+=(-kvu --kv-unified-per-slot "${CTX_PER_SLOT}")
+    else
+        LLAMA_CMD+=(-no-kvu)
+    fi
     if [[ -n "${EXTRA_LLAMACPP_ARGS}" ]]; then
         # Intentional word-splitting for extra flags
         # shellcheck disable=SC2206

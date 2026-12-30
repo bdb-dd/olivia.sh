@@ -984,15 +984,22 @@
       "container_prefix": "prism",
       "index": 1,
       "storage": "projects",
-      "description": "Loyal Puli 1.5 30B (ternary compression of Meta Muse Glimmer 1.5 30B) in lossless PTQ1_G format (7.6 GB, ~7.24 GiB VRAM) served via PrismML-Eng/llama.cpp (llama-server, PR #556 CUDA Hopper SM90 kernels) on ONE GH200 GPU at 131K context. Supports co-locating E=1..8 server processes on 1 GPU (NUM_ENDPOINTS, CONCURRENCY_PER_ENDPOINT, ENABLE_MPS) with SWA checkpoints (-ctxcp 32) and unified q8_0 KV (~0.90 GiB per 131K slot) for multi-turn warm-prefix agentic decode. LICENSE (NAL v1.0 Section 11): prohibits use with Anthropic products including Claude and Claude Code; attribution required (Powered by Loyal Puli 1.5 by Loyal).",
+      "env": {
+        "NUM_ENDPOINTS": "2",
+        "CONCURRENCY_PER_ENDPOINT": "4",
+        "KV_CACHE_TYPE": "f16",
+        "KV_UNIFIED": "0",
+        "UBATCH_SIZE": "512"
+      },
+      "description": "Loyal Puli 1.5 30B (ternary compression of Meta Muse Glimmer 1.5 30B) in lossless PTQ1_G format (7.6 GB, ~7.24 GiB VRAM) served via PrismML-Eng/llama.cpp (llama-server, PR #556 CUDA Hopper SM90 kernels) on ONE GH200 GPU at 131K context. Default operating point is the measured balanced sweet spot: E=2 x C=4 (N=8, CUDA MPS auto-on, -no-kvu, f16 KV, -ub 512, sticky proxy on :8000) -> 202.6 tok/s agg, 37.8 tok/s decode/stream, 6.4s p95 TTFT in 43 GiB VRAM (+56% vs E=1xC=8, avoiding PTQ1_G's C=4->5 mmvq->mmq cliff). Override to NUM_ENDPOINTS=4 CONCURRENCY_PER_ENDPOINT=4 for N=16 (203.1 tok/s, 20.0 decode, 72 GiB), NUM_ENDPOINTS=2 CONCURRENCY_PER_ENDPOINT=16 for N=32 peak (210.6 tok/s), or NUM_ENDPOINTS=1 CONCURRENCY_PER_ENDPOINT=64 KV_CACHE_TYPE=q8_0 for 64x131K sessions. LICENSE (NAL v1.0 Section 11): prohibits use with Anthropic products including Claude and Claude Code; attribution required (Powered by Loyal Puli 1.5 by Loyal).",
       "family": "loyal-puli",
       "version": "1.5",
       "params": "30b",
       "quant": "PTQ1_G ternary (1.8125 bpw)",
       "ctx": "128k",
       "variant": "ptq1g",
-      "status": "not yet run",
-      "perf": "—"
+      "status": "benchmarked 2026-12-30 (jobs 3488108, 3488550, 3488869, 3493856)",
+      "perf": "125 tok/s @1 (119K); sweet spots: E=2xC=4 202.6 tok/s (37.8/stream), E=4xC=4 203.1 (20.0/stream), E=2xC=16 210.6 peak; 64x131K in q8_0"
     }
   }
 }

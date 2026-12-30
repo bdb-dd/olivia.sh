@@ -34,8 +34,6 @@ Usage:
       --reasoning-effort low
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import statistics
@@ -86,6 +84,7 @@ def send_chat_turn(
     temperature: float,
     top_p: float,
     timeout: float,
+    id_slot: int = -1,
 ) -> dict:
     body: dict = {
         "model": model,
@@ -97,6 +96,8 @@ def send_chat_turn(
         "stream_options": {"include_usage": True},
         "cache_prompt": True,
     }
+    if id_slot >= 0:
+        body["id_slot"] = id_slot
     if reasoning_effort:
         body["chat_template_kwargs"] = {"reasoning_effort": reasoning_effort}
 
@@ -191,6 +192,74 @@ def percentile(sorted_vals: List[float], p: float) -> float:
     return sorted_vals[idx]
 
 
+def slot_action(url: str, slot_id: int, action: str, filename: str, timeout: float = 120.0) -> dict:
+    req = urllib.request.Request(
+        f"{url.rstrip('/')}/slots/{slot_id}?action={action}",
+        data=json.dumps({"filename": filename}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def prepare_shared_seed(
+    url0: str,
+    model: str,
+    seed_tokens: int,
+    seed_max_tokens: int,
+    reasoning_effort: str,
+    chars_per_token: float,
+    temperature: float,
+    top_p: float,
+    timeout: float,
+    slot_seed_file: str,
+    reuse_existing: bool = False,
+) -> Tuple[List[dict], float]:
+    """Create (or reuse) a saved 118K slot KV snapshot so all E*C slots can
+    restore it in <1s each instead of repeating N cold 118K prefills."""
+    seed_text = build_prose(
+        "Shared base repository context for warm-prefix agentic sweep.",
+        seed_tokens,
+        seed_num=424242,
+        chars_per_token=chars_per_token,
+    )
+    base_messages = [
+        {
+            "role": "system",
+            "content": "You are an autonomous coding agent. Analyze tool outputs against the repository context concisely.",
+        },
+        {
+            "role": "user",
+            "content": seed_text + "\n\nAcknowledge the context in one short sentence.",
+        },
+    ]
+    t0 = time.perf_counter()
+    if reuse_existing:
+        # Assume caller already saved slot_seed_file on disk for this KV type/ctx
+        base_messages.append({"role": "assistant", "content": "Context acknowledged and ready for tool outputs."})
+        return base_messages, 0.0
+
+    r0 = send_chat_turn(
+        url=url0,
+        model=model,
+        messages=base_messages,
+        max_tokens=seed_max_tokens,
+        session_id="shared-seed-slot0",
+        reasoning_effort=reasoning_effort,
+        temperature=temperature,
+        top_p=top_p,
+        timeout=timeout,
+        id_slot=0,
+    )
+    if not r0.get("ok"):
+        raise RuntimeError(f"Shared seed Turn 0 failed: {r0.get('err')}")
+    reply = r0.get("reply_text") or "Context acknowledged and ready for tool outputs."
+    base_messages.append({"role": "assistant", "content": reply})
+    slot_action(url0, 0, "save", slot_seed_file, timeout=timeout)
+    return base_messages, time.perf_counter() - t0
+
+
 def run_level(
     urls: List[str],
     model: str,
@@ -208,6 +277,8 @@ def run_level(
     top_p: float,
     timeout: float,
     run_id: int,
+    slot_seed_file: str = "",
+    shared_base_messages: Optional[List[dict]] = None,
 ) -> dict:
     e_count = len(urls)
     total_agents = e_count * c_per_ep
@@ -220,41 +291,60 @@ def run_level(
 
     def agent_worker(agent_idx: int) -> None:
         url = urls[agent_idx % e_count]
+        slot_idx = agent_idx // e_count
         session_id = f"agent-r{run_id}-c{c_per_ep}-i{agent_idx}"
 
-        if seed_stagger_s > 0 and agent_idx > 0:
-            time.sleep(seed_stagger_s * agent_idx)
+        if slot_seed_file and shared_base_messages is not None:
+            # Fast, exact restore of the physical 118K KV + SWA state into this
+            # agent's dedicated slot (no shared KV across agents — each slot holds
+            # its own full HBM KV copy and diverges on Turn 1).
+            t_r0 = time.perf_counter()
+            try:
+                slot_action(url, slot_idx, "restore", slot_seed_file, timeout=timeout)
+                r0 = {"ok": True, "total_s": time.perf_counter() - t_r0}
+            except Exception as exc:
+                r0 = {"ok": False, "err": f"slot_restore: {type(exc).__name__}: {exc}", "total_s": time.perf_counter() - t_r0}
+            seed_results[agent_idx] = r0
+            messages = [dict(m) for m in shared_base_messages]
+            pin_slot = slot_idx
+        else:
+            if seed_stagger_s > 0 and agent_idx > 0:
+                time.sleep(seed_stagger_s * agent_idx)
 
-        # Turn 0: unique seed prompt to populate this agent's warm KV prefix & SWA checkpoint
-        seed_text = build_prose(
-            f"Agent session {run_id}-{c_per_ep}-{agent_idx} repository context.",
-            seed_tokens,
-            seed_num=run_id * 10000 + c_per_ep * 1000 + agent_idx * 17 + 3,
-            chars_per_token=chars_per_token,
-        )
-        messages = [
-            {
-                "role": "system",
-                "content": f"You are coding agent {agent_idx} working on task batch {run_id}-{c_per_ep}. Answer concisely.",
-            },
-            {
-                "role": "user",
-                "content": seed_text + "\n\nAcknowledge the context in one short sentence.",
-            },
-        ]
+            # Turn 0: unique seed prompt to populate this agent's warm KV prefix & SWA checkpoint
+            seed_text = build_prose(
+                f"Agent session {run_id}-{c_per_ep}-{agent_idx} repository context.",
+                seed_tokens,
+                seed_num=run_id * 10000 + c_per_ep * 1000 + agent_idx * 17 + 3,
+                chars_per_token=chars_per_token,
+            )
+            messages = [
+                {
+                    "role": "system",
+                    "content": f"You are coding agent {agent_idx} working on task batch {run_id}-{c_per_ep}. Answer concisely.",
+                },
+                {
+                    "role": "user",
+                    "content": seed_text + "\n\nAcknowledge the context in one short sentence.",
+                },
+            ]
 
-        r0 = send_chat_turn(
-            url=url,
-            model=model,
-            messages=messages,
-            max_tokens=seed_max_tokens,
-            session_id=session_id,
-            reasoning_effort=reasoning_effort,
-            temperature=temperature,
-            top_p=top_p,
-            timeout=timeout,
-        )
-        seed_results[agent_idx] = r0
+            r0 = send_chat_turn(
+                url=url,
+                model=model,
+                messages=messages,
+                max_tokens=seed_max_tokens,
+                session_id=session_id,
+                reasoning_effort=reasoning_effort,
+                temperature=temperature,
+                top_p=top_p,
+                timeout=timeout,
+                id_slot=slot_idx,
+            )
+            seed_results[agent_idx] = r0
+            assistant_reply = r0.get("reply_text") or "Context acknowledged and ready for the next tool output."
+            messages.append({"role": "assistant", "content": assistant_reply})
+            pin_slot = slot_idx
 
         # Synchronize all N agents so measured turns test true concurrent warm-prefix load
         try:
@@ -264,9 +354,6 @@ def run_level(
 
         if not r0.get("ok"):
             return
-
-        assistant_reply = r0.get("reply_text") or "Context acknowledged and ready for the next tool output."
-        messages.append({"role": "assistant", "content": assistant_reply})
 
         with meas_lock:
             if meas_start[0] == 0.0:
@@ -303,6 +390,7 @@ def run_level(
                 temperature=temperature,
                 top_p=top_p,
                 timeout=timeout,
+                id_slot=pin_slot,
             )
             res["turn"] = t_idx
             res["agent"] = agent_idx
@@ -416,6 +504,11 @@ def main() -> int:
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--timeout", type=float, default=900.0)
+    ap.add_argument("--slot-seed-file", default="",
+                    help="Filename under server's --slot-save-path: prefill slot 0 once, save KV snapshot, "
+                         "and restore into all E*C slots before measuring unique per-agent turns")
+    ap.add_argument("--reuse-slot-seed", action="store_true",
+                    help="Reuse an already-saved --slot-seed-file on disk instead of regenerating it on slot 0")
     ap.add_argument("--json-out", default="", help="Optional path to save structured JSON results")
     args = ap.parse_args()
 
@@ -425,6 +518,24 @@ def main() -> int:
         return 2
 
     levels = [int(x.strip()) for x in args.levels_per_ep.split(",") if x.strip()]
+
+    shared_base_messages: Optional[List[dict]] = None
+    if args.slot_seed_file:
+        shared_base_messages, gen_s = prepare_shared_seed(
+            url0=urls[0],
+            model=args.model,
+            seed_tokens=args.seed_tokens,
+            seed_max_tokens=args.seed_max_tokens,
+            reasoning_effort=args.reasoning_effort,
+            chars_per_token=args.chars_per_token,
+            temperature=args.temperature,
+            top_p=args.top_p,
+            timeout=args.timeout,
+            slot_seed_file=args.slot_seed_file,
+            reuse_existing=args.reuse_slot_seed,
+        )
+        print(f"# slot_seed_file={args.slot_seed_file} prepared in {gen_s:.1f}s (reuse={args.reuse_slot_seed})", flush=True)
+
     print(
         "E,C,N,med_ptok,min_cache_hit_pct,agg_tok_s,p50_stream_tok_s,p10_stream_tok_s,"
         "p50_decode_tok_s,p50_ttft_s,p95_ttft_s,failures,total_gen_toks,meas_wall_s,seed_wall_s",
@@ -450,6 +561,8 @@ def main() -> int:
             top_p=args.top_p,
             timeout=args.timeout,
             run_id=idx,
+            slot_seed_file=args.slot_seed_file,
+            shared_base_messages=shared_base_messages,
         )
         summary.append(res)
 

@@ -20,8 +20,6 @@ Health & discovery:
   - GET /metrics    -> concatenated Prometheus metrics tagged by backend
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import http.client

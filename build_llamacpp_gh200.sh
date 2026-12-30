@@ -262,12 +262,16 @@ cmake --build build \
     --target llama-server llama-cli llama-bench llama-perplexity test-backend-ops \
     -j "${BUILD_JOBS}"
 
-# Install binaries and shared libs into /usr/local so runtime needs no LD_LIBRARY_PATH.
-cmake --install build --prefix /usr/local
-# test-backend-ops is a test binary not installed by default — copy it for Phase 4 & diagnostics.
-if [[ -x build/bin/test-backend-ops ]]; then
-    install -m 0755 build/bin/test-backend-ops /usr/local/bin/test-backend-ops
-fi
+# Install built binaries and shared libs directly (avoiding `cmake --install`
+# failing on unbuilt test targets like test-tokenizer-0).
+mkdir -p /usr/local/bin /usr/local/lib
+for bin in llama-server llama-cli llama-bench llama-perplexity test-backend-ops; do
+    if [[ -x "build/bin/${bin}" ]]; then
+        install -m 0755 "build/bin/${bin}" "/usr/local/bin/${bin}"
+    fi
+done
+# Copy all built shared libraries (preserving symlinks)
+find build/bin -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) -exec cp -a {} /usr/local/lib/ \;
 echo "/usr/local/lib" > /etc/ld.so.conf.d/llamacpp.conf
 ldconfig
 

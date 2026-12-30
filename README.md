@@ -248,6 +248,7 @@ export ANTHROPIC_BASE_URL=http://localhost:8002 ANTHROPIC_AUTH_TOKEN=x && claude
 | `gemma4` | Gemma 4 (31B, multimodal) | 1–2 | `vllm-gemma4-1` | vLLM v0.19.0, AWQ |
 | `mistral5_nano` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | **1** | `vllm-mistral5-1` | **Mistral 5 Nano** (NemoChonk preview), 95B/7B-active multimodal MoE on a single GH200, TP=1. MXFP4 experts (~59 GiB), hybrid linear + sparse attention, native 1M ctx, MTP on. `mistral5_nano_1m` serves the full window: ✅ **198 tok/s single, 1,600 @32, 134 tok/s at 900K**, 4.99M-token pool, needle-verified at 1.03M (job 3409188). The 128k preset: ✅ **5,938 tok/s @256**, 185 single, MTP off (job 3420550) |
 | `mistral5_flash` (alias `mistral5`) | `mistralai/NemoChonk-Flash-422B-A24B-Preview` | 4 (1 node) | `vllm-mistral5-1` (shared) | **Mistral 5 Flash** (NemoChonk preview), 422B/24B-active, one node at TP=4. MXFP4 experts (~241 GiB), otherwise as Nano. `mistral5_flash_1m` serves the full window but **may not fit** on 96 GB cards. **Not yet run** |
+| `loyal-puli-1.5-30b-128k-ptq1g` (alias `puli`) | `OmarAlaaeldein/Loyal-Puli-1.5-30B-PTQ1G-GGUF` | **1** | `llamacpp-prism-1` | **Loyal Puli 1.5 30B** (ternary `PTQ1_G`, 7.6 GB) on `PrismML-Eng/llama.cpp` (`e636062`, Hopper SM90), multi-endpoint on 1× GH200 via CUDA MPS + prefix-sticky proxy. ✅ Needle-verified to 110K; **202.6 tok/s @ `E=2×C=4`**, **203.1 @ `E=4×C=4`**, **210.6 peak @ `E=2×C=16`** at ~119K warm prefix; fits **64×131K** in `q8_0` (jobs 3488108–3493856). **NAL v1.0** (no Anthropic/Claude Code) |
 | `devstral` | `mistralai/Devstral-2-123B-Instruct-2512` | 4 | `vllm-devstral-1` | TP=4 |
 | `llama` | `meta-llama/Llama-3.3-70B-Instruct` | 4 | — | TP=4 |
 | `qwen` | `Qwen/Qwen2.5-72B-Instruct` | 4 | — | TP=4 |
@@ -306,6 +307,7 @@ and `server start` prints it before submitting.
 | `mistral-5-nano-95b-1m` | *(new 2026-12-23)* | benchmarked 2026-12-23 (job 3409188), needle-verified at 1.03M |
 | `mistral-5-flash-422b-128k` | *(new 2026-12-23)* | not yet run |
 | `mistral-5-flash-422b-1m` | *(new 2026-12-23)* | not yet run — may not fit on 96 GB cards |
+| `loyal-puli-1.5-30b-128k-ptq1g` | `puli` *(new 2026-12-30)* | benchmarked 2026-12-30 (jobs 3488108, 3488550, 3488869, 3493856), needle-verified at 110K |
 | `devstral-2-123b-32k` | `devstral` | no current benchmark |
 | `llama-3.3-70b-32k` | `llama` | no current benchmark |
 | `qwen-2.5-72b-32k` | `qwen` | no current benchmark |
@@ -335,6 +337,7 @@ actually spend.
 | `dsv41` | **748B** + Engram offload | 4 | 2,465 tok/s | **616** |
 | `laguna` | Laguna M.1 FP8 | 4 | 2,056 tok/s | **514** |
 | `glm53_flash` | 320B/18B `glm5_next` | 4 | 695 tok/s | **174** |
+| `loyal-puli-1.5-30b-128k-ptq1g` | 30B ternary `PTQ1_G` (`llama-server`, **119K** warm prefix, `E=2×C=16` MPS) | 1 | 211 tok/s | **211** |
 | `glm51` | 744B AWQ | 8 | 895 tok/s | **112** |
 | `ornith` | Ornith 1.5 397B FP8, 2 nodes | 8 | 1,283 tok/s | **160** |
 | `ornith` (1.0) | Ornith 1.0 397B MoE FP8, 2 nodes | 8 | 845 tok/s | **106** |
@@ -352,6 +355,60 @@ and among the large models **`dsv41` is the standout** — 616 tok/s/GPU against
 a comparable parameter count, i.e. ~18× better use of the same allocation. `dsv41` is also the
 only large preset serving a **1M context** (see its section for the three operating points).
 Presets not listed have never served: `glm53`, `glm52_awq`, `dsv4flash` (blocked), `glm47`.
+
+### Loyal Puli 1.5 `loyal-puli-1.5-30b-128k-ptq1g` (`puli`) — 30B Ternary `PTQ1_G`, Multi-Endpoint CUDA MPS on ONE GH200 at 131K · 2026-12-30 (jobs 3488108, 3488243, 3488550, 3488869, 3493856)
+
+**First multi-process-per-GPU (`E > 1` via CUDA MPS) deployment on Olivia.** Packed ternary `PTQ1_G` (7.60 GB on disk, ~7.24 GiB VRAM per endpoint) built on `PrismML-Eng/llama.cpp` (`e636062`, CUDA 12.8 arm64, SM90, `test-backend-ops` 28/28 `MUL_MAT` + 1/1 `GET_ROWS` passed on GH200). 52 layers (39 SWA `2048` + 13 full NoPE, 16:1 GQA) → **1.70 GiB (`f16`) / 0.90 GiB (`q8_0`) per full 131,072-token slot**. Cold boot < 10 s. **License: NAL v1.0** (no Anthropic/Claude Code).
+
+**Correctness gates (job 3488108):**
+- Reasoning + tool calls (`get_weather({"city":"Oslo"})`) parsed cleanly via `--jinja`; `llama-bench` (`-ub 2048, f16 KV`, job 3488243): **141.8 tok/s `tg128`**, **1,859.7 tok/s `pp2048`** (`q8_0`: 122.7 / 1,829.5).
+- `needle_probe.py` (`q8_0` KV, `reasoning_effort=low`): **3/3 passed** — 29,698 tok ✅ (20.9 s), 59,131 tok ✅ (46.8 s), **109,723 tok ✅ (103.1 s)**.
+- SWA checkpoints (`-ctxcp 32`) confirmed **98.7–99.0% prefix cache hit** across multi-turn `+1K` tool-result deltas at ~119K context.
+
+**Stage 3 — Engine knob tuning (`E=1, C=8` at ~119K warm prefix, `+1K` deltas, `max_tokens=512`, job 3488550):**
+
+| Config (`E=1, C=8` @ 119K) | agg tok/s | p50 stream / decode | p95 TTFT | VRAM |
+|---|---:|---:|---:|---:|
+| `-kvu` (unified KV), `f16`, `-ub 2048` | 80.0 | 10.5 / 17.7 | 23.71 s | 28.2 GiB |
+| `-no-kvu` (partitioned KV), `q8_0`, `-ub 2048` | 107.9 | 14.2 / 18.6 | 8.14 s | 18.3 GiB |
+| `-no-kvu` (partitioned KV), `f16`, `-ub 2048` | 128.5 | 16.2 / 21.4 | 7.22 s | 25.1 GiB |
+| **`-no-kvu` (partitioned KV), `f16`, `-ub 512`** | **138.5 (+73%)** | **16.8 / 21.6** | **7.13 s** | **22.1 GiB** |
+
+**Stage 4 — Multi-endpoint `(E × C)` matrix at ~119K warm prefix (`-no-kvu`, `-ub 512`, 98.7–98.8% cache hit, 0 failures, jobs 3488869 & 3493856):**
+
+| Total Agents `N` | Config (`E × C`, KV, MPS) | agg tok/s | p50 stream tok/s | p50 decode tok/s | p95 TTFT | VRAM |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | `1×1`, `f16`, MPS=0 | 91.1 | 91.1 | **125.2** | **1.48 s** | 63.7 GiB* |
+| 4 | **`1×4`, `f16`, MPS=0** | **175.1** | **44.1** | **67.2** | **3.80 s** | 21.5 GiB |
+| 4 | `2×2`, `f16`, MPS=1 | 175.0 | 44.9 | 67.8 | 4.36 s | 71.2 GiB* |
+| 4 | `4×1`, `f16`, MPS=1 | 133.9 | 35.4 | 46.4 | 4.46 s | 85.9 GiB* |
+| 5 | `1×5`, `f16`, MPS=0 *(cliff!)* | **98.5 (-41%)** | 19.3 | **24.0 (-63%)** | 4.92 s | 21.5 GiB |
+| 8 | `1×8`, `f16`, MPS=0 | 129.7–134.7 | 16.3 | 21.4 | 7.25 s | 22.1 GiB |
+| 8 | **`2×4`, `f16`, MPS=1** ⭐ | **202.6 (+56%)** | **26.0** | **37.8 (+77%)** | **6.40 s** | **43.0 GiB** |
+| 8 | `4×2`, `f16`, MPS=1 | 183.9 | 23.3 | 33.8 | 6.52 s | 85.9 GiB* |
+| 8 | `8×1`, `q8_0`, MPS=1 | 126.3 | 15.8 | 20.9 | 8.49 s | 73.9 GiB |
+| 16 | `1×16`, `f16`, MPS=0 | 154.7 | 10.3 | 14.4 | 13.75 s | 64.4 GiB* |
+| 16 | `2×8`, `f16`, MPS=1 | 158.5 | 10.1 | 13.5 | 14.45 s | 43.0 GiB |
+| 16 | **`4×4`, `f16`, MPS=1** ⭐ | **203.1 (+31%)** | **13.5** | **20.0 (+39%)** | **12.21 s** | **71.8 GiB** |
+| 16 | `8×2`, `q8_0`, MPS=1 | 162.5 | 10.4 | 14.9 | 16.93 s | 73.9 GiB |
+| 24 | `1×24`, `f16`, MPS=0 | 161.9 | 7.2 | 9.5 | 21.09 s | 64.4 GiB* |
+| 24 | `4×6`, `f16`, MPS=1 | 134.6 | 5.6 | 7.0 | 20.14 s | 71.8 GiB |
+| 24 | **`6×4`, `q8_0`, MPS=1** | **174.6** | **7.2** | **10.3** | 21.62 s | 66.7 GiB |
+| 32 | `1×32`, `f16`, MPS=0 | 191.8 | 6.3 | 8.5 | 27.57 s | 64.4 GiB |
+| 32 | **`2×16`, `f16`, MPS=1** | **210.6 (+10%)** | **6.7** | **9.9** | **26.79 s** | **72.4 GiB** |
+| 48 | `2×24`, `q8_0`, MPS=1 | 174.1 | 3.9 | 5.5 | 42.64 s | 61.0 GiB |
+| 64 | **`1×64`, `q8_0`, MPS=0** | 177.6 | 2.9 | 3.8 | 62.96 s | **68.0 GiB** |
+
+*(\*VRAM from the shared `maxC` server used across sub-levels; dedicated `maxC=C` uses `E × (8.5 + C × 1.7)` GiB in `f16` or `E × (8.5 + C × 0.9)` GiB in `q8_0`.)*
+
+**Key findings:**
+1. **CUDA MPS is mandatory for `E > 1` on Olivia:** GH200 GPUs run in `Exclusive_Process` mode (`MPS=0` fails immediately on `ep1`); job-scoped `nvidia-cuda-mps-control` works cleanly inside Singularity (`run_llamacpp_server.sh` enables it automatically whenever `NUM_ENDPOINTS > 1`).
+2. **Hard `C = 4 → C = 5` `mmvq → mmq` cliff:** `PTQ1_G` drops **−41% aggregate / −63% decode** at `C = 5` on every `E` (`1×4 → 1×5`: `166.6 → 98.5`; `2×4 → 2×5`: `189.0 → 119.1`; `4×4 → 4×5`: `199.8 → 119.5`). Keeping **`C = 4` per endpoint** and scaling `E` under MPS avoids the cliff.
+3. **Recommended operating points:**
+   - **Default (`E=2 × C=4`, `f16`, `MPS=1`):** **`202.6 tok/s`** agg, **`37.8 tok/s`** decode/stream, `6.4 s` p95 TTFT (`43 GiB` VRAM) — best overall balance.
+   - **Higher concurrency (`E=4 × C=4`, `f16`, `MPS=1`):** **`203.1 tok/s`** agg, **`20.0 tok/s`** decode/stream, `12.2 s` p95 TTFT (`72 GiB` VRAM).
+   - **Low latency (`E=1 × C=4`, `f16`):** `175.1 tok/s` agg, **`67.2 tok/s`** decode/stream, `3.8 s` p95 TTFT (`21.5 GiB` VRAM).
+   - **Max batch (`E=2 × C=16`, `f16`, `MPS=1`):** **`210.6 tok/s`** peak agg; **max 131K slots (`E=1 × C=64`, `q8_0`):** 64 concurrent 131K agents in `68 GiB`.
 
 ### Mistral 5 Nano `mistral-5-nano-95b-1m` — 95B-A7B on ONE GH200, full 1M window · 2026-12-23 (job 3409188)
 

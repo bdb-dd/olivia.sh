@@ -1294,6 +1294,21 @@ start_server_job() {
         echo "    walltime:    02:00:00 (run_vllm_server.sh default; set TIME_LIMIT to change)" >&2
     fi
 
+    # Optional earliest start (BEGIN_TIME), passed as sbatch --begin: "15:00",
+    # "2026-12-31T15:00" or "now+1hour". Slurm keeps the job pending until then,
+    # so an allocation can be booked ahead without anyone waiting up to submit
+    # it. Queue priority only starts to accrue at that time (Slurm counts age
+    # from when a job becomes eligible), so submitting early does not jump the
+    # queue. Checked here because sbatch_opts travels over ssh as one string.
+    if [[ -n "${BEGIN_TIME:-}" ]]; then
+        if [[ ! "${BEGIN_TIME}" =~ ^[A-Za-z0-9:+-]+$ ]]; then
+            error "BEGIN_TIME must look like 15:00, 2026-12-31T15:00 or now+1hour (got: ${BEGIN_TIME})"
+            return 1
+        fi
+        sbatch_opts+=" --begin=${BEGIN_TIME}"
+        echo "    begin:       ${BEGIN_TIME} (BEGIN_TIME: earliest start)" >&2
+    fi
+
     # Optional QOS override (QOS, e.g. "devel"). This is the single most effective
     # scheduling lever on Olivia, and it is NOT about limits — it is about priority.
     # Measured 2026-10-28: priority = QOS_component + 1 point per minute queued, with

@@ -493,6 +493,10 @@ Runs vLLM server with GH200-optimized settings:
   (`--mem=0`) for the rest. Reserving a whole node for a 1-GPU job made it wait for an
   **empty** node: job 3414992 was pending 2 h, then started within seconds at 200 GB.
   Raise it if you offload a lot to Grace (`CPU_OFFLOAD_GB`, `KV_OFFLOAD_GB`).
+- `BEGIN_TIME`: earliest start for the server job, passed as `--begin=` by
+  `olivia.sh server start` (e.g. `15:00`, `2026-12-31T15:00`, `now+1hour`). The job
+  stays pending until then, so an allocation can be booked ahead. Slurm counts queue
+  age only from that time, so submitting early does not gain priority.
 - `QOS`: SLURM QOS for the server job, passed through as `--qos=` by
   `olivia.sh server start` (default: unset → the account's `nn10104k` QOS).
   **`QOS=devel` is the most effective scheduling lever on this cluster.** Priority

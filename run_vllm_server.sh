@@ -2069,17 +2069,32 @@ if [[ "${IS_GLM_MOE}" == "1" ]]; then
         # template has a fallback branch using ``visible_text(m.content)``
         # that handles this case correctly.
         #
-        # CHAT_TEMPLATE_FILE defaults to the base-template copy shipped in
-        # this repo at templates/glm51_chat_template.jinja (deployed to
-        # CONTAINER_DIR alongside this script).
-        CHAT_TEMPLATE_FILE="${CHAT_TEMPLATE_FILE:-${CONTAINER_DIR}/glm51_chat_template.jinja}"
-        if [[ -f "${CHAT_TEMPLATE_FILE}" ]]; then
-            VLLM_ARGS+=("--chat-template" "${CHAT_TEMPLATE_FILE}")
-            echo "[$(date '+%H:%M:%S')] Using GLM-5.1 base chat template: ${CHAT_TEMPLATE_FILE}"
-        else
-            echo "[$(date '+%H:%M:%S')] WARNING: GLM-5.1 chat template override not found at ${CHAT_TEMPLATE_FILE}"
-            echo "                     Tool results will render as empty <tools></tools> — see CLAUDE.md."
+        # The template is the base copy shipped in this repo at
+        # templates/glm51_chat_template.jinja. `olivia.sh server start` passes
+        # CHAT_TEMPLATE_FILE pointing at this branch's deploy dir. Run by hand,
+        # look next to this script: the deploy layout (glm51_chat_template.jinja
+        # beside it) or a repo checkout (templates/). Under a bare `sbatch` the
+        # script runs from SLURM's spool dir, so set CHAT_TEMPLATE_FILE there.
+        # (The old fallback, ${CONTAINER_DIR}/glm51_chat_template.jinja, was a
+        # shared copy any branch could overwrite; the /cluster/work purge has
+        # since deleted it.)
+        if [[ -z "${CHAT_TEMPLATE_FILE:-}" ]]; then
+            _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+            for _cand in "${_script_dir}/glm51_chat_template.jinja" \
+                         "${_script_dir}/templates/glm51_chat_template.jinja"; do
+                if [[ -f "${_cand}" ]]; then CHAT_TEMPLATE_FILE="${_cand}"; break; fi
+            done
         fi
+        # Without it GLM-5.1 serves, but the model sees every tool result as
+        # empty. That fails quietly hours later, so refuse to start instead.
+        if [[ -z "${CHAT_TEMPLATE_FILE:-}" || ! -f "${CHAT_TEMPLATE_FILE}" ]]; then
+            echo "[$(date '+%H:%M:%S')] ERROR: GLM-5.1 chat template not found${CHAT_TEMPLATE_FILE:+ at ${CHAT_TEMPLATE_FILE}}." >&2
+            echo "    Without it every tool result reaches the model empty (see CLAUDE.md)." >&2
+            echo "    Run './olivia.sh server deploy' or set CHAT_TEMPLATE_FILE=<path on the cluster>." >&2
+            exit 1
+        fi
+        VLLM_ARGS+=("--chat-template" "${CHAT_TEMPLATE_FILE}")
+        echo "[$(date '+%H:%M:%S')] Using GLM-5.1 base chat template: ${CHAT_TEMPLATE_FILE}"
     fi
 fi
 
@@ -2593,9 +2608,9 @@ SING_CMD=(
     --bind "${TRITON_CACHE_DIR}:${TRITON_CACHE_DIR}"
     --bind "${DG_JIT_CACHE_DIR}:${DG_JIT_CACHE_DIR}"
     --bind "${TORCHINDUCTOR_CACHE_DIR}:${TORCHINDUCTOR_CACHE_DIR}"
-    # Make CONTAINER_DIR readable inside the container so vLLM can load
-    # ${CONTAINER_DIR}/glm51_chat_template.jinja (and any other sibling
-    # files we deploy alongside run_vllm_server.sh).
+    # Make CONTAINER_DIR readable inside the container so vLLM can load the
+    # files deployed alongside run_vllm_server.sh under deploys/<branch>/
+    # (e.g. glm51_chat_template.jinja).
     --bind "${CONTAINER_DIR}:${CONTAINER_DIR}"
 )
 
@@ -2609,6 +2624,15 @@ SING_CMD=(
 if [[ "${MODEL}" == /* && -d "${MODEL}" ]]; then
     SING_CMD+=(--bind "${MODEL}:${MODEL}")
     echo "  Local model bind: ${MODEL}"
+fi
+
+# A chat template outside the bound dirs (CONTAINER_DIR, HF_CACHE), e.g. a
+# repo checkout run by hand, must be bound too or vLLM cannot read it.
+if [[ "${IS_GLM51}" == "1" && -n "${CHAT_TEMPLATE_FILE:-}" && -f "${CHAT_TEMPLATE_FILE}" \
+      && "${CHAT_TEMPLATE_FILE}" != "${CONTAINER_DIR}/"* \
+      && "${CHAT_TEMPLATE_FILE}" != "${HF_CACHE}/"* ]]; then
+    SING_CMD+=(--bind "${CHAT_TEMPLATE_FILE}:${CHAT_TEMPLATE_FILE}:ro")
+    echo "  Chat template bind: ${CHAT_TEMPLATE_FILE}"
 fi
 
 # Optional: prepend a PYTHONPATH inside the container (e.g. a staged

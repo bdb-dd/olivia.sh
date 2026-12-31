@@ -239,6 +239,10 @@ class Router:
                 "owned_by": "olivia",
                 "olivia_preset": p.canonical if p else None,
                 "olivia_aliases": p.aliases if p else [],
+                # How to talk to this model: thinking switch, request fields for
+                # the least reasoning, recommended sampling (presets.json `clients`).
+                "olivia_client": (dict(p.client, profile=p.client_profile)
+                                  if p and p.client else None),
             })
         return web.json_response({"object": "list", "data": data})
 

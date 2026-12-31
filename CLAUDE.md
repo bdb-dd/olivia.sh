@@ -455,6 +455,23 @@ these values are echoed and ride in the sbatch command line), and they must also
 repo id, so a request routed by repo id resolves to the base preset (same weights,
 same storage tier).
 
+**Client profiles (`"client"`).** Every preset except `generic` names an entry in
+the top-level `clients` table of `presets.json`: how a *client* should talk to the
+model. Fields: `thinking` (`switch` = can be turned off, `effort` = only lowered,
+`always`, `none`, `unknown`), `quiet` (request fields for the least reasoning),
+`efforts` / `default_effort`, `chat_template_kwargs: false` where the server rejects
+them (Mistral 5), `sampling`, and `source` (where it was checked). Read them from the
+model's own chat template and `generation_config.json`, never from memory: the thinking
+switch differs by family (`enable_thinking` for GLM, Qwen, Ornith and Laguna; `thinking`
+for Kimi K2.6 and DeepSeek V4.1; `reasoning_effort` for Mistral 5, GLM-5.3-Flash and
+Muse Glimmer, which cannot turn reasoning off) and even by size (Ornith 1.5 122B/397B
+recommend temperature 0.6, the 35B 1.0). `presets.py` validates the profiles on load,
+`presets.py lint` fails a preset without one, `presets.py client <name-or-model>`
+prints one, and the router returns it as `olivia_client` in `/v1/models`.
+`chat_storage.py`, `needle_probe.py` and `bench_serving.py` take their thinking switch
+from it. A new preset needs a profile: reuse one if the template and generation config
+match, otherwise add one.
+
 Set `"storage": "work"` for a model that lives on the `/cluster/work` mirror
 (doesn't fit the 1 TiB project quota); it defaults to `projects` (persistent).
 `olivia.sh` resolves `HF_HOME` from this for `prefetch`/`server start`, so the
@@ -636,7 +653,9 @@ Upstream issue trackers to check for future fixes: `vllm#26318` (Slurm + Slingsh
 
 Root cause: vLLM's OpenAI entrypoint (`chat_utils.py:1519-1521`) auto-converts string `role:tool` content into `[{"type": "text", "text": "..."}]`. The cyankiwi template's tool-handler hits its `{%- else -%}` branch for non-string content and treats each item as a `tool_reference` lookup (expecting a `.name` field) — but text content parts have no `.name`, so the inner loop emits nothing. The base `zai-org/GLM-5.1` template has a third fallback branch (`visible_text(m.content)`) that cyankiwi removed.
 
-**Fix:** we ship the base `zai-org/GLM-5.1/chat_template.jinja` at `templates/glm51_chat_template.jinja` and auto-pass `--chat-template <path>` to vLLM when running GLM-5.1. `olivia.sh server deploy` uploads the template alongside `run_vllm_server.sh`. No proxy change needed. Override via `CHAT_TEMPLATE_FILE=<path>` if you want to experiment with a different template.
+**Fix:** we ship the base `zai-org/GLM-5.1/chat_template.jinja` at `templates/glm51_chat_template.jinja` and auto-pass `--chat-template <path>` to vLLM when running GLM-5.1. `olivia.sh server deploy` uploads the template alongside `run_vllm_server.sh`, and `server start` passes its path only to GLM-5.1 jobs. No proxy change needed. To experiment with a different template, set `CHAT_TEMPLATE_FILE=<path on the cluster>`; it works both with `olivia.sh server start` and when running `run_vllm_server.sh` directly. Run by hand without it, the script looks next to itself (`glm51_chat_template.jinja`, then `templates/glm51_chat_template.jinja`). If no template is found, a GLM-5.1 server now **refuses to start** instead of serving with empty tool results.
+
+**Alternative considered: `--chat-template-content-format string`** (checked offline 2026-12-30 by rendering both templates with transformers 5.27.1, not on a live server). The bug only exists because vLLM passes message content as a list of parts. Forcing plain strings makes the cyankiwi template render a tool-call conversation **byte for byte the same** as our base template. It is not a drop-in replacement, though: vLLM joins a message's text parts with a newline, while the base template runs them together (`First part.\nSecond part.` against `First part.Second part.`), and clients such as `anthropic_proxy.py` can send several parts. So we keep shipping the base template. Revisit the flag only together with a live GLM-5.1 run.
 
 ### GLM-5.1 Usage
 
@@ -1384,10 +1403,11 @@ QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano_1m   # vali
 QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_nano      # 256 streams
 QOS=devel TIME_LIMIT=02:00:00 ./olivia.sh server start mistral5_flash
 
-# Prove the 1M window (the defaults of this probe do not work on Mistral 5):
+# Prove the 1M window. The probe reads the model's client profile from
+# presets.json, so for Mistral 5 it sends no chat_template_kwargs,
+# reasoning_effort=low and max_tokens=2048 without being told:
 python3 needle_probe.py --url http://localhost:8003 \
-  --model mistralai/NemoChonk-Nano-95B-A7B-Preview --targets 128000,900000 \
-  --chat-template-kwargs '' --reasoning-effort low --max-tokens 2048
+  --model mistralai/NemoChonk-Nano-95B-A7B-Preview --targets 128000,900000
 
 # If Flash reports "No available memory for the cache blocks", in this order:
 MISTRAL5_MAX_NUM_SEQS=8 ./olivia.sh server start mistral5_flash_1m

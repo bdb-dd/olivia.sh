@@ -36,6 +36,7 @@ CLI::
     presets.py container <name> [index]    # vllm-<prefix>-<index>-sandbox
     presets.py list [--aliases]            # canonical preset names
     presets.py match <model-string>        # canonical preset a request `model` routes to (empty if none)
+    presets.py client <name-or-model>      # client profile (JSON): thinking switch, quiet fields, sampling
     presets.py json                        # dump the resolved table
 """
 
@@ -77,6 +78,39 @@ def _validated_env(canonical: str, env: dict) -> dict:
             raise ValueError(f"preset {canonical!r}: {k!r} must be a string or number")
         out[k] = str(v)
     return out
+
+
+# Client profiles (presets.json `clients`): how a client should talk to a model.
+CLIENT_FIELDS = {"thinking", "quiet", "efforts", "default_effort",
+                 "chat_template_kwargs", "sampling", "source"}
+THINKING_KINDS = {"switch", "effort", "always", "none", "unknown"}
+SAMPLING_KEYS = {"temperature", "top_p", "top_k", "min_p"}
+
+
+def _validated_client(name: str, prof: dict) -> dict:
+    """Reject a malformed client profile at load time, not in a client script."""
+    if not isinstance(prof, dict):
+        raise ValueError(f"client profile {name!r} must be an object")
+    unknown = set(prof) - CLIENT_FIELDS
+    if unknown:
+        raise ValueError(f"client profile {name!r}: unknown field(s) {sorted(unknown)}")
+    kind = prof.get("thinking", "unknown")
+    if kind not in THINKING_KINDS:
+        raise ValueError(f"client profile {name!r}: thinking must be one of {sorted(THINKING_KINDS)}")
+    quiet = prof.get("quiet", {})
+    if not isinstance(quiet, dict):
+        raise ValueError(f"client profile {name!r}: quiet must be an object")
+    if kind in ("switch", "effort") and not quiet:
+        raise ValueError(f"client profile {name!r}: thinking={kind!r} needs quiet fields")
+    if prof.get("chat_template_kwargs") is False and "chat_template_kwargs" in quiet:
+        raise ValueError(f"client profile {name!r}: quiet uses chat_template_kwargs, which it rejects")
+    bad = set(prof.get("sampling", {})) - SAMPLING_KEYS
+    if bad:
+        raise ValueError(f"client profile {name!r}: unknown sampling key(s) {sorted(bad)}")
+    efforts = prof.get("efforts")
+    if efforts is not None and prof.get("default_effort") not in (None, *efforts):
+        raise ValueError(f"client profile {name!r}: default_effort is not in efforts")
+    return dict(prof, thinking=kind)
 
 
 # Model-card fields carried by a preset (all optional except for `lint`).
@@ -125,7 +159,15 @@ class Preset:
     # family/version/params/ctx/node-count/variant and `presets.py lint` enforces
     # it, so a name always says what the preset is.
     card: dict = field(default_factory=dict)
+    # Client profile name (presets.json `clients`) and the resolved profile.
+    client_profile: Optional[str] = None
+    client: dict = field(default_factory=dict)
     known: bool = True  # False for synthesised custom presets
+
+    def quiet_fields(self) -> dict:
+        """Request fields that make this model reason least ({} if unknown or none)."""
+        import copy
+        return copy.deepcopy(self.client.get("quiet", {}))
 
     @property
     def served_name(self) -> str:
@@ -151,8 +193,13 @@ class Registry:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
         self.defaults = raw.get("defaults", {})
+        self.clients = {name: _validated_client(name, prof)
+                        for name, prof in raw.get("clients", {}).items()}
         self._presets: dict = {}
         for canonical, spec in raw.get("presets", {}).items():
+            client_profile = spec.get("client")
+            if client_profile is not None and client_profile not in self.clients:
+                raise ValueError(f"preset {canonical!r}: unknown client profile {client_profile!r}")
             self._presets[canonical] = Preset(
                 canonical=canonical,
                 aliases=list(spec.get("aliases", [])),
@@ -168,6 +215,8 @@ class Registry:
                 description=spec.get("description", ""),
                 env=_validated_env(canonical, spec.get("env", {})),
                 card={k: spec[k] for k in CARD_FIELDS if k in spec},
+                client_profile=client_profile,
+                client=dict(self.clients.get(client_profile, {})),
             )
         # Lower-cased alias/canonical -> canonical, for normalize().
         self._alias_index: dict = {}
@@ -304,6 +353,14 @@ def _cmd_card(p: Preset) -> str:
     ]
     if p.env:
         rows.append(("Preset env", " ".join(f"{k}={v}" for k, v in p.env.items())))
+    if p.client:
+        cl = p.client
+        txt = f"{p.client_profile}: thinking {cl['thinking']}"
+        if cl.get("quiet"):
+            txt += f", quiet {json.dumps(cl['quiet'])}"
+        if cl.get("sampling"):
+            txt += ", " + " ".join(f"{k}={v}" for k, v in cl["sampling"].items())
+        rows.append(("Client", txt))
     w = max(len(k) for k, _ in rows)
     out = ["┌─ model card " + "─" * 50]
     out += [f"│ {k:<{w}}  {v}" for k, v in rows]
@@ -322,6 +379,8 @@ def _lint(reg: "Registry") -> list:
     for p in reg.all():
         if p.canonical == "generic":
             continue
+        if not p.client_profile:
+            problems.append(f"{p.canonical}: no client profile (presets.json `client`)")
         missing = [k for k in ("family", "params", "ctx", "status") if k not in p.card]
         if missing:
             problems.append(f"{p.canonical}: missing card field(s) {', '.join(missing)}")
@@ -401,6 +460,16 @@ def main(argv: list) -> int:
         p = reg.match_model(rest[0])
         print(p.canonical if p else "")
         return 0 if p else 1
+    if cmd == "client":
+        if not rest:
+            print("usage: presets.py client <name-or-model>", file=sys.stderr)
+            return 2
+        p = reg.match_model(rest[0]) or reg.resolve(rest[0])
+        if not p.client:
+            print("{}")
+            return 1
+        print(json.dumps(dict(p.client, profile=p.client_profile), indent=2))
+        return 0
     if cmd == "json":
         out = {
             p.canonical: {
@@ -411,6 +480,7 @@ def main(argv: list) -> int:
                 "container": p.container_name(),
                 "port": p.port,
                 "storage": p.storage,
+                "client": p.client_profile,
                 "description": p.description,
             }
             for p in reg.all()

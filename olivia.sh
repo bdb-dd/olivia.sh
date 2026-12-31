@@ -2644,8 +2644,11 @@ EOF
 # ERROR — plus build-job progress. All derived in a single remote pass over the
 # job logs so `status` stays one round trip.
 print_jobs_enriched() {
+    local port_ann
+    port_ann=$(_local_port_annotations)
     ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
-        "CDIR='${REMOTE_CONTAINER_DIR}' VPORT='${REMOTE_PORT}' bash -s" <<'REMOTE_JOBS' 2>/dev/null || true
+        "CDIR='${REMOTE_CONTAINER_DIR}' VPORT='${REMOTE_PORT}' bash -s" <<'REMOTE_JOBS' 2>/dev/null \
+        | _annotate_local_ports "$port_ann" || true
 jobs=$(squeue -u "$USER" -h -o '%i|%j|%T|%M|%l|%R' 2>/dev/null)
 if [ -z "$jobs" ]; then echo "  (no jobs in queue)"; exit 0; fi
 printf '  %-9s %-18s %-10s %-13s %s\n' JOBID NAME STATE TIME/LIMIT NODES
@@ -2725,10 +2728,10 @@ cmd_status() {
         echo "    Local:  localhost:${LOCAL_PORT}"
         [[ -n "$target" ]] && echo "    Remote: ${target}"
     else
-        warn "SSH Tunnel: NOT ACTIVE"
+        warn "SSH Tunnel: NOT ACTIVE on localhost:${LOCAL_PORT}"
     fi
-
-    echo ""
+    # Forwards on other local ports (one per server or router), with what each reaches.
+    _render_local_ports
 
     # Remote jobs (if connected)
     if is_master_alive || ensure_master_connection 2>/dev/null; then
@@ -2788,6 +2791,101 @@ cmd_cluster() {
 
     ensure_master_connection || exit 1
     _cluster_snapshot
+}
+
+# -----------------------------------------------------------------------------
+# Local ports: which port on THIS machine reaches which server on the cluster.
+# Every server listens on port 8000 on its own node, so the cluster views only
+# ever show http://<node>:8000. The local side lives here, in the per-port
+# files `tunnel up` / `proxy tunnel` write (/tmp/olivia-tunnel-<port>.target).
+# -----------------------------------------------------------------------------
+
+# One line per recorded forward: <local port> TAB <node:port> TAB <state>.
+# state: live (an ssh forward listens), taken:<process> (something else holds
+# the port), down (nothing listens; the record is stale).
+_local_port_records() {
+    local f port target owner
+    for f in /tmp/olivia-tunnel-*.target; do
+        [[ -f "$f" ]] || continue
+        port=${f#/tmp/olivia-tunnel-}
+        port=${port%.target}
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        target=$(head -1 "$f" 2>/dev/null)
+        [[ -n "$target" ]] || continue
+        owner=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -Fc 2>/dev/null | sed -n 's/^c//p' | head -1)
+        if [[ -z "$owner" ]]; then
+            printf '%s\t%s\tdown\n' "$port" "$target"
+        elif [[ "$owner" == ssh* ]]; then
+            printf '%s\t%s\tlive\n' "$port" "$target"
+        else
+            printf '%s\t%s\ttaken:%s\n' "$port" "$target" "$owner"
+        fi
+    done | sort -n
+}
+
+# "node:port=localhost:A, localhost:B;..." for live forwards, the form
+# _annotate_local_ports takes.
+_local_port_annotations() {
+    _local_port_records | awk -F'\t' '
+        $3 == "live" { m[$2] = (m[$2] ? m[$2] ", " : "") "localhost:" $1 }
+        END { for (t in m) printf "%s=%s;", t, m[t] }'
+}
+
+# Filter: after each http://<node:port> that a live local forward reaches,
+# append "<- localhost:<port>", so a view that prints the remote URL also says
+# which local port to use.
+_annotate_local_ports() {
+    local ann="$1"
+    awk -v ann="$ann" '
+        BEGIN {
+            n = split(ann, pairs, ";")
+            for (i = 1; i <= n; i++) {
+                if (pairs[i] == "") continue
+                eq = index(pairs[i], "=")
+                tgt[++k] = substr(pairs[i], 1, eq - 1)
+                loc[k] = substr(pairs[i], eq + 1)
+            }
+        }
+        {
+            for (i = 1; i <= k; i++) {
+                url = "http://" tgt[i]
+                p = index($0, url)
+                if (p == 0) continue
+                after = substr($0, p + length(url), 1)
+                if (after ~ /[0-9]/) continue   # :8000 must not match :80001
+                $0 = substr($0, 1, p + length(url) - 1) "  \342\206\220 " loc[i] substr($0, p + length(url))
+            }
+            print; fflush()
+        }'
+}
+
+# A short section listing every recorded forward and what it really reaches:
+# the model id the local port answers with, asked over the forward itself.
+_render_local_ports() {
+    local records
+    records=$(_local_port_records)
+    printf "\n${BLD:-}==> Local ports (this machine)${RST:-}\n"
+    if [[ -z "$records" ]]; then
+        echo "  (no forwards recorded: ./olivia.sh tunnel up, or ./olivia.sh proxy tunnel)"
+        return
+    fi
+    local port target state served
+    while IFS=$'\t' read -r port target state; do
+        case "$state" in
+            live)
+                served=$(curl -s -m 3 "http://localhost:${port}/v1/models" 2>/dev/null \
+                    | python3 -c 'import json,sys; print(", ".join(m["id"] for m in json.load(sys.stdin)["data"]))' 2>/dev/null)
+                printf "  localhost:%-6s -> %-22s ${GRN:-}%s${RST:-}\n" "$port" "$target" "${served:-forward up, no answer from /v1/models}"
+                ;;
+            down)
+                printf "  localhost:%-6s -> %-22s ${YEL:-}stale: nothing listens locally${RST:-}\n" "$port" "$target"
+                ;;
+            taken:*)
+                printf "  localhost:%-6s -> %-22s ${RED:-}port held by %s, not by the ssh forward${RST:-}\n" "$port" "$target" "${state#taken:}"
+                ;;
+        esac
+    done <<< "$records"
+    echo ""
 }
 
 # All data-gathering + formatting happens on the remote side in one SSH call
@@ -3191,6 +3289,8 @@ REMOTE_SCRIPT
     # (with line-buffered flushes so --watch feels instant); the __METRICS__
     # sentinel line is diverted into the sample file, prefixed with the local
     # timestamp. Single SSH round-trip, no stderr juggling.
+    local port_ann
+    port_ann=$(_local_port_annotations)
     ssh_run "${REMOTE_USER}@${REMOTE_HOST}" "CDIR='${REMOTE_CONTAINER_DIR}' VPORT='${REMOTE_PORT}'; $remote_script" \
         | awk -v f="$sample_file" -v ts="$local_ts" '
             /^__METRICS__\t/ {
@@ -3200,8 +3300,10 @@ REMOTE_SCRIPT
                 next
             }
             { print; fflush() }
-          '
+          ' \
+        | _annotate_local_ports "$port_ann"
 
+    _render_local_ports
     _prune_samples "$sample_file"
     _render_history_panel "$sample_file"
 }
@@ -3376,6 +3478,10 @@ Usage: ./olivia.sh cluster [--watch] [--interval SECS]
 Show a snapshot of Olivia's accel partition: the project's remaining GPU-hour
 budget (title line), your jobs, GPU availability, queue depth, top blockers,
 and active reservations.
+
+Servers all listen on port 8000 on their own node, so a job shows
+http://<node>:8000. A local port forwarded to it is marked "<- localhost:<port>",
+and "Local ports" lists every recorded forward and the model it answers with.
 
 Options:
     -w, --watch              Refresh continuously (Ctrl-C to stop)

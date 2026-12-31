@@ -2663,13 +2663,17 @@ echo "$jobs" | while IFS='|' read -r jid name state etime tlimit nodes; do
       # Fall back to the wrapper log so single-node jobs show real phase/progress.
       L="$wl"; [ -f "$hl" ] && L="$hl"
       model=$(grep -oE 'Model: +[^[:space:]]+' "$wl" 2>/dev/null | head -1 | awk '{print $NF}')
+      # Show the name clients send (--served-model-name) when it differs from the
+      # weights path, e.g. a local checkpoint served under a short name.
+      served=$(grep -m1 -E '^ *vllm serve ' "$wl" 2>/dev/null | sed -nE 's/.*--served-model-name[ =]([^ ]+).*/\1/p')
+      [ -n "$served" ] && model="$served"
       mode=$(grep -oE 'CUDAGraph Mode: +[^[:space:]]+' "$wl" 2>/dev/null | head -1 | awk '{print $NF}')
       # capture-experiment sets --compilation-config directly, so the mode echo can read NONE
       if { [ -z "$mode" ] || [ "$mode" = NONE ]; } && grep -q '"cudagraph_mode": *"PIECEWISE"' "$wl" 2>/dev/null; then mode="PIECEWISE(cap)"; fi
       tag="${model:-?} [cg=${mode:-?}]"
-      if [ -f "$L" ] && grep -qE 'Application startup complete|Uvicorn running on' "$L" 2>/dev/null; then
+      if [ -f "$L" ] && grep -qE 'Application startup complete|Uvicorn running on|OpenAI server is ready to accept requests' "$L" 2>/dev/null; then
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://$head:${VPORT}/health" 2>/dev/null)
-        tp=$(grep -oE 'Avg generation throughput: [0-9.]+ tokens/s, Running: [0-9]+ reqs, Waiting: [0-9]+ reqs, GPU KV cache usage: [0-9.]+%' "$L" 2>/dev/null | tail -1)
+        tp=$(grep -oE 'Avg generation throughput: [0-9.]+ tokens/s, Running: [0-9]+ reqs, Waiting: [0-9]+ reqs, (Finished: [0-9]+ reqs, )?GPU KV cache usage: [0-9.]+%' "$L" 2>/dev/null | tail -1)
         echo "             -> SERVING  $tag  http://$head:${VPORT} (health $code)"
         [ -n "$tp" ] && echo "                ${tp#Avg }"
       elif [ -f "$L" ] && grep -qE 'illegal memory access|Traceback \(most recent call last\)|EngineDeadError|Engine core initialization failed|Fatal Python error' "$L" 2>/dev/null; then
@@ -2847,6 +2851,9 @@ else
             # Multi-node writes the rich log to _head.log; single-node uses the wrapper log.
             L="$wl"; [ -f "$hl" ] && L="$hl"
             model=$(grep -oE 'Model: +[^[:space:]]+' "$wl" 2>/dev/null | head -1 | awk '{print $NF}')
+            # Show the name clients send (--served-model-name) when one is set.
+            served=$(grep -m1 -E '^ *vllm serve ' "$wl" 2>/dev/null | sed -nE 's/.*--served-model-name[ =]([^ ]+).*/\1/p')
+            [ -n "$served" ] && model="$served"
             mode=$(grep -oE 'CUDAGraph Mode: +[^[:space:]]+' "$wl" 2>/dev/null | head -1 | awk '{print $NF}')
             if { [ -z "$mode" ] || [ "$mode" = NONE ]; } && grep -q '"cudagraph_mode": *"PIECEWISE"' "$wl" 2>/dev/null; then mode="PIECEWISE(cap)"; fi
             tag="${model:-?} [cg=${mode:-?}]"
@@ -2863,7 +2870,7 @@ else
                 else layout="1 copy of the model split across $where"; fi
                 printf "           layout: %s\n" "$layout"
             fi
-            if [ -f "$L" ] && grep -qE 'Application startup complete|Uvicorn running on' "$L" 2>/dev/null; then
+            if [ -f "$L" ] && grep -qE 'Application startup complete|Uvicorn running on|OpenAI server is ready to accept requests' "$L" 2>/dev/null; then
                 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://$head:${VPORT}/health" 2>/dev/null)
                 # Load, from /metrics rather than the log: the log line's format changes
                 # between vLLM versions, and with several API servers vLLM does not log it.

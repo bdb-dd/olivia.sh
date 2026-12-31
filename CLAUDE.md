@@ -250,7 +250,7 @@ Mechanism notes:
 ./olivia.sh tunnel up          # Open tunnel to vLLM server
 ./olivia.sh tunnel refresh     # Re-point tunnel after the job moved nodes
 ./olivia.sh tunnel down        # Close tunnel
-./olivia.sh reconnect          # Re-auth after a drop and restore the tunnel
+./olivia.sh reconnect          # Re-auth after a drop and restore every recorded tunnel
 ```
 
 **Which local port goes where.** Every server listens on port 8000 on its own node,
@@ -271,8 +271,12 @@ single 2FA covers a long idle window and survives the terminal closing.
 - `SSH_CONTROL_PERSIST` (default `12h`) — how long the master persists when idle
 - `SSH_ALIVE_INTERVAL` / `SSH_ALIVE_COUNT` — keepalive to prevent NAT/idle drops
 - After a genuine drop, `./olivia.sh reconnect` re-auths (one OTP) and restores
-  any recorded tunnel. Unattended auto-reconnect (autossh) is intentionally not
-  used because a fresh connection needs an interactive OTP.
+  **every** recorded tunnel, since all forwards die with the old master. A GPU
+  tunnel goes back to its recorded node if the server there still answers
+  `/health`; a router tunnel goes to wherever the router runs now; a tunnel whose
+  server has gone is reported, not restored. `--port N` restores only that one.
+  Unattended auto-reconnect (autossh) is intentionally not used because a fresh
+  connection needs an interactive OTP.
 
 > For a *durable* endpoint that survives GPU job restarts (the old `--login-proxy`
 > login-node relay, now removed), use the `proxy` module below — a router on the

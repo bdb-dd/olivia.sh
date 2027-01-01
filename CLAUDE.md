@@ -102,6 +102,7 @@ Unified CLI for managing vLLM on an HPC cluster. Uses SSH ControlMaster for sing
 # Other actions
 ./olivia.sh server restart glm47     # Cancel running job and restart
 ./olivia.sh server restart glm47 -d  # Deploy script and restart
+LOCAL_PORT=8004 ./olivia.sh server start muse_glimmer --connect   # Start, wait, connect localhost:8004
 ./olivia.sh server logs              # Tail logs of running server
 ./olivia.sh server ssh               # Open shell on GPU node
 ./olivia.sh server cancel            # Cancel running vLLM job
@@ -248,10 +249,21 @@ Mechanism notes:
 ```bash
 ./olivia.sh tunnel             # Show tunnel status
 ./olivia.sh tunnel up          # Open tunnel to vLLM server
+./olivia.sh tunnel up --wait   # Wait until this branch's server answers /health, then connect
+./olivia.sh tunnel up --job ID --port 8005   # Same for a given job id (e.g. another branch's)
 ./olivia.sh tunnel refresh     # Re-point tunnel after the job moved nodes
 ./olivia.sh tunnel down        # Close tunnel
 ./olivia.sh reconnect          # Re-auth after a drop and restore every recorded tunnel
 ```
+
+**Waiting for a server (`--wait` / `--connect`).** `tunnel up --wait` (this branch's
+job, queued or running) or `tunnel up --job <id>` polls the job, checks `/health` on
+its head node, and forwards `LOCAL_PORT` as soon as it answers, recording it like a
+plain `tunnel up`. `server start|restart --connect` does the same right after
+submitting, instead of tailing the log. It polls every 30 s while queued and every
+15 s once running, retries through SSH hiccups, stops with the job's final state if
+the job leaves the queue, and `--timeout SECS` gives up earlier. Ctrl-C stops the
+waiting, never the job. Use these instead of hand-written polling loops.
 
 **Which local port goes where.** Every server listens on port 8000 on its own node,
 so `cluster` and `status` show `http://<node>:8000`. Each forward is recorded in

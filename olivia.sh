@@ -388,6 +388,82 @@ setup_tunnel() {
     echo "    Remote: ${gpu_node}:${REMOTE_PORT}" >&2
 }
 
+# -----------------------------------------------------------------------------
+# Wait for a server job to serve, then forward LOCAL_PORT to it.
+# Used by `tunnel up --wait` and `server start|restart --connect`, so nobody has
+# to hand-write a polling loop: it waits through PENDING, start-up and weight
+# loading, checks /health on the job's head node, and calls setup_tunnel (which
+# records the forward like `tunnel up`). The job is never touched: Ctrl-C only
+# stops the waiting.
+# -----------------------------------------------------------------------------
+
+# First job id (any state) whose name is this branch's server job name.
+find_branch_job_id() {
+    local out
+    out=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" "squeue -u \$USER -h -o '%j %i'" 2>/dev/null) || return 1
+    echo "$out" | awk -v n="${JOB_NAME_PATTERN}" '$1==n {print $2; exit}' | grep . || return 1
+}
+
+# wait_and_connect <job id> [timeout seconds, 0 = until the job ends]
+wait_and_connect() {
+    local job_id="$1" timeout="${2:-0}"
+    local started=$SECONDS last="" line state nodes node code msg final
+    if [[ ! "$job_id" =~ ^[0-9]+$ ]]; then
+        error "wait_and_connect: not a job id: '${job_id}'"
+        return 1
+    fi
+    info "Waiting for job ${job_id} to serve, then forwarding localhost:${LOCAL_PORT} (Ctrl-C stops waiting, not the job)"
+    while true; do
+        # All of this user's jobs, filtered here: an empty result then reliably
+        # means "gone", while an ssh failure (non-zero) only means "try again".
+        if ! line=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
+                "squeue -u \$USER -h -o '%i %T %N'" 2>/dev/null); then
+            msg="cannot reach the cluster, retrying"
+        else
+            line=$(echo "$line" | awk -v j="$job_id" '$1==j {print $2, $3; exit}')
+            if [[ -z "$line" ]]; then
+                final=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
+                    "sacct -n -X -j ${job_id} -o State,ExitCode" 2>/dev/null | xargs || true)
+                error "Job ${job_id} is no longer queued or running (${final:-state unknown})"
+                return 1
+            fi
+            state=${line%% *}
+            nodes=${line#* }
+            [[ "$nodes" == "$state" ]] && nodes=""
+            if [[ "$state" == "RUNNING" && -n "$nodes" ]]; then
+                node="$nodes"
+                # Multi-node jobs report a compressed list; vllm serve runs on the head node.
+                if [[ "$node" == *"["* || "$node" == *","* ]]; then
+                    node=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
+                        "scontrol show hostnames '${nodes}' 2>/dev/null | head -n1" 2>/dev/null) || node=""
+                fi
+                code=""
+                [[ -n "$node" ]] && code=$(ssh_run "${REMOTE_USER}@${REMOTE_HOST}" \
+                    "curl -s -m 5 -o /dev/null -w '%{http_code}' http://${node}:${REMOTE_PORT}/health" 2>/dev/null || true)
+                if [[ "$code" == "200" ]]; then
+                    info "Job ${job_id} is serving on ${node} (after $((SECONDS - started))s)"
+                    setup_tunnel "$node"
+                    return $?
+                fi
+                msg="running on ${node:-?}, server not answering yet"
+            else
+                msg=$(printf %s "$state" | tr "[:upper:]" "[:lower:]")
+            fi
+        fi
+        if [[ "$msg" != "$last" ]]; then
+            echo "    $(date '+%H:%M:%S')  job ${job_id}: ${msg}" >&2
+            last="$msg"
+        fi
+        if [[ "$timeout" -gt 0 && $((SECONDS - started)) -ge "$timeout" ]]; then
+            error "Stopped waiting after ${timeout}s; job ${job_id} is still: ${msg}"
+            echo "    Try again later: ./olivia.sh tunnel up --wait --job ${job_id} --port ${LOCAL_PORT}" >&2
+            return 1
+        fi
+        # Poll slowly while queued (can be hours), faster once the job runs.
+        if [[ "${state:-}" == "RUNNING" ]]; then sleep 15; else sleep 30; fi
+    done
+}
+
 # =============================================================================
 # Job management helpers
 # =============================================================================
@@ -1731,6 +1807,7 @@ cmd_server() {
     # glm51_v20 defaults to 2 to match its vllm-glm51-2-sandbox container).
     local index=""
     local tail_logs=true
+    local connect_after=false
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
@@ -1806,6 +1883,11 @@ cmd_server() {
                 shift
                 ;;
             --no-tail)
+                tail_logs=false
+                shift
+                ;;
+            --connect)
+                connect_after=true
                 tail_logs=false
                 shift
                 ;;
@@ -1966,7 +2048,10 @@ cmd_server() {
                 exit 1
             fi
 
-            if $tail_logs; then
+            if $connect_after; then
+                echo "" >&2
+                wait_and_connect "$job_id" || exit 1
+            elif $tail_logs; then
                 local log_file="${REMOTE_CONTAINER_DIR}/logs/vllm_server_${job_id}.log"
                 tail_job_logs "$log_file" "$job_id"
                 echo ""
@@ -2041,7 +2126,10 @@ cmd_server() {
                 exit 1
             fi
 
-            if $tail_logs; then
+            if $connect_after; then
+                echo "" >&2
+                wait_and_connect "$job_id" || exit 1
+            elif $tail_logs; then
                 local log_file="${REMOTE_CONTAINER_DIR}/logs/vllm_server_${job_id}.log"
                 tail_job_logs "$log_file" "$job_id"
                 echo ""
@@ -2120,6 +2208,8 @@ Options:
     --index, -i         Container index (default: 1)
     --deploy, -d        Deploy script before action
     --no-tail           Don't tail logs after starting
+    --connect           start/restart: wait until the server answers /health, then
+                        forward LOCAL_PORT to it (instead of tailing logs)
     -h, --help          Show this help
 
 Examples:
@@ -2132,6 +2222,8 @@ Examples:
     ./olivia.sh server start glm47 --index 2         Use vllm-glm47-2-sandbox
     ./olivia.sh server start --container vllm-glm47-1-sandbox --model QuantTrio/GLM-4.7-AWQ
     ./olivia.sh server restart glm47 -d              Deploy and restart
+    LOCAL_PORT=8004 ./olivia.sh server start muse_glimmer --connect
+                                                     Start, wait, and connect localhost:8004
     ./olivia.sh server status                        Check running server
     ./olivia.sh server logs                          Tail server logs
     ./olivia.sh server ssh                           Shell into GPU node
@@ -2166,9 +2258,13 @@ cmd_tunnel() {
     shift || true
 
     # Flags apply to up/refresh.
+    local wait_mode=false wait_job="" wait_timeout=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --port)             set_local_port "$2"; shift 2 ;;
+            --wait|-w)          wait_mode=true; shift ;;
+            --job|-j)           wait_job="$2"; wait_mode=true; shift 2 ;;
+            --timeout)          wait_timeout="$2"; shift 2 ;;
             -h|--help)          cmd_tunnel_help; exit 0 ;;
             *) error "Unknown tunnel option: $1"; cmd_tunnel_help; exit 1 ;;
         esac
@@ -2177,6 +2273,20 @@ cmd_tunnel() {
     case "$action" in
         up|open|start|refresh)
             ensure_master_connection || exit 1
+            if $wait_mode; then
+                if [[ ! "$wait_timeout" =~ ^[0-9]+$ ]]; then
+                    error "--timeout must be a number of seconds (got: ${wait_timeout})"
+                    exit 1
+                fi
+                if [[ -z "$wait_job" ]] && ! wait_job=$(find_branch_job_id); then
+                    error "No ${JOB_NAME_PATTERN} job found (queued or running)"
+                    echo "    Start one with: ./olivia.sh server start <preset> --connect" >&2
+                    echo "    Or name a job:  ./olivia.sh tunnel up --wait --job <id>" >&2
+                    exit 1
+                fi
+                wait_and_connect "$wait_job" "$wait_timeout" || exit 1
+                exit 0
+            fi
             local gpu_node
             if ! gpu_node=$(find_vllm_node); then
                 error "No running vLLM job found"
@@ -2218,9 +2328,16 @@ Actions:
 
 Options:
     --port PORT             Local port (default: ${LOCAL_PORT})
+    --wait, -w              up: wait until the server answers /health, then connect
+                            (this branch's job, queued or running)
+    --job ID, -j ID         up: wait for and connect to this job id (implies --wait),
+                            e.g. a job started from another branch
+    --timeout SECS          --wait: give up after SECS (default: 0, until the job ends)
 
 Examples:
     ./olivia.sh tunnel up                  Open a direct tunnel to the GPU node
+    ./olivia.sh tunnel up --wait --port 8004   Connect 8004 as soon as the server is up
+    ./olivia.sh tunnel up --job 3526763 --port 8005   Wait for job 3526763, connect 8005
     ./olivia.sh tunnel refresh             Re-point after the job moved nodes
     ./olivia.sh tunnel down                Close tunnel
     ./olivia.sh tunnel status              Check tunnel status
